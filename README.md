@@ -40,27 +40,41 @@ Built and live-tested on **Windows 11** (`125%` DPI scaling, `normalized_1000` c
 
 ---
 
-## Quickstart (Windows 11)
+## Clone & Setup on Any Device (Windows 11)
 
-### 1. Install
+### 1. Clone & Install
 ```powershell
+git clone https://github.com/kushalpok01/agy-computer-use.git
+cd agy-computer-use
 uv venv .venv --python 3.13
 uv pip install --python .venv\Scripts\python.exe -e ".[dev]"
 ```
 
-### 2. Run Tests
+### 2. Configure for This Device (One Command)
+Because `.agents/mcp_config.json` requires absolute paths to your local `.venv`, run `scripts/setup_device.py` to auto-configure paths for the folder you cloned into:
+
+- **Option A — Global Antigravity Plugin (recommended — works in *any* workspace with a 1-click toggle in Customizations > Plugins):**
+  ```powershell
+  # Live mode (per-app native approval popups still enforced):
+  .venv\Scripts\python.exe scripts\setup_device.py --plugin --live
+  ```
+  *(Omit `--live` for safe dry-run mode. Installing as a plugin automatically removes the workspace `.agents/mcp_config.json` so two instances never race on the session lock.)*
+
+- **Option B — Workspace-Only (only active when `agy-computer-use` is your open workspace):**
+  ```powershell
+  # Safe dry-run (default):
+  .venv\Scripts\python.exe scripts\setup_device.py
+
+  # Or live mode:
+  .venv\Scripts\python.exe scripts\setup_device.py --live
+  ```
+
+### 3. Reload & Verify
+Reload the Antigravity window, then optionally run the test suite:
 ```powershell
 .venv\Scripts\python.exe -m pytest -v tests
 ```
-
-### 3. Register with Antigravity
-- **Workspace-scoped (included):** `.agents/mcp_config.json` and `.agents/rules/computer-use-rules.md` register the server in safe `--dry-run` mode for this workspace.
-- **Global (optional, any workspace):** Copy the `"agy-computer-use"` block into `~/.gemini/config/mcp_config.json` and `rules/computer-use-rules.md` into `~/.gemini/rules/`, keeping it registered in **only one** location so two instances do not race on the session lock.
-
-### 4. Enable Live Mode (Opt-In)
-1. In `agy_computer_use/config.toml`, set `dry_run = false` under `[input]` (keep `allow_unapproved = false`).
-2. In `.agents/mcp_config.json`, remove `"--dry-run"` from `"args"`.
-3. Reload the Antigravity window and verify `dry_run=False` and `exclusion_warnings=[]` in `logs/server_startup.log`.
+Verify `dry_run` and `exclusion_warnings=[]` in `logs/server_startup.log`.
 
 ---
 

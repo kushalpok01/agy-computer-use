@@ -23,6 +23,9 @@ dev = [
     "pytest",
 ]
 
+[project.scripts]
+agy-computer-use = "agy_computer_use.server:main"
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["agy_computer_use*"]
