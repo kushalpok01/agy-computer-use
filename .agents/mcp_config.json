@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "agy-computer-use": {
+      "command": "d:\\t\\.venv\\Scripts\\python.exe",
+      "args": [
+        "-m",
+        "agy_computer_use.server",
+        "--dry-run"
+      ],
+      "cwd": "d:\\t",
+      "env": {
+        "AGY_CU_CONFIG": "d:\\t\\agy_computer_use\\config.toml"
+      },
+      "timeoutSeconds": 180,
+      "tools": {
+        "screenshot": {
+          "eager": true
+        }
+      }
+    }
+  }
+}

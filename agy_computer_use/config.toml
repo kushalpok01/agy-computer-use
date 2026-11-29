@@ -1,0 +1,40 @@
+[capture]
+max_long_edge = 1280
+coordinate_mode = "normalized_1000"
+image_format = "PNG"
+jpeg_quality = 85
+monitor_index = 0
+always_exclude_processes = [
+    "antigravity.exe",
+    "agy.exe",
+]
+
+[safety]
+killswitch_key = "esc"
+killswitch_secondary_combo = "ctrl+shift+q"
+max_actions_per_minute = 30
+max_approval_prompts_per_minute = 6
+max_actions_without_change = 5
+window_isolation_mode = "mask"
+lock_file = ""
+lock_heartbeat_seconds = 3.0
+lock_stale_seconds = 15.0
+auto_prompt_on_first_action = true
+abort_reset_token_file = ""
+audit_log_path = "logs/audit.jsonl"
+startup_log_path = "logs/server_startup.log"
+
+[input]
+driver = "auto"
+dry_run = true
+allow_unapproved = false
+move_duration = 0.0
+drag_duration = 0.25
+drag_steps = 20
+type_chunk_size = 8
+type_chunk_delay = 0.015
+post_action_delay = 0.15
+
+[debug]
+save_screenshots = false
+screenshots_dir = "logs/screenshots"

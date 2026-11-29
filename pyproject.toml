@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agy-computer-use"
+version = "0.1.0"
+description = "Cross-platform computer-use MCP server for Antigravity"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp",
+    "mss",
+    "Pillow",
+    "pydantic>=2.0",
+    "pyautogui",
+    "pynput",
+    "psutil",
+    "pywin32; sys_platform == 'win32'",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["agy_computer_use*"]
+
+[tool.setuptools.package-data]
+agy_computer_use = ["config.toml"]
