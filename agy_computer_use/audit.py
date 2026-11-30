@@ -384,39 +384,55 @@ class AuditLogger:
         redacted = False
         redaction_reason: str | None = None
 
-        payload_key: str | None = None
-        payload_val: str | None = None
+        payload_items: list[tuple[str, str]] = []
 
         if tool == "type_text":
             candidate = args.get("text")
             if isinstance(candidate, str):
-                payload_key = "text"
-                payload_val = candidate
+                payload_items.append(("text", candidate))
         elif tool == "key":
             for k in ("combo", "key"):
                 candidate = args.get(k)
                 if isinstance(candidate, str) and len(candidate) == 1 and candidate.isprintable():
-                    payload_key = k
-                    payload_val = candidate
+                    payload_items.append((k, candidate))
                     break
+        elif tool == "batch":
+            raw_actions = sanitized_args.get("actions")
+            if isinstance(raw_actions, list):
+                for idx, step in enumerate(raw_actions):
+                    if not isinstance(step, dict):
+                        continue
+                    act = step.get("action")
+                    if act == "type_text" and isinstance(step.get("text"), str):
+                        payload_items.append((f"actions:{idx}:text", step["text"]))
+                    elif act == "key":
+                        combo_val = step.get("combo")
+                        if isinstance(combo_val, str) and len(combo_val) == 1 and combo_val.isprintable():
+                            payload_items.append((f"actions:{idx}:combo", combo_val))
 
-        if payload_key is not None and payload_val is not None:
+        if payload_items:
             focused = (
                 focused_override
                 if focused_override is not None
                 else self._safe_inspect_focused()
             )
-            is_sensitive, reason = detect_password_context(focused, text=payload_val)
-            if is_sensitive:
-                replacement = f"[REDACTED: len={len(payload_val)}]"
-                sanitized_args[payload_key] = replacement
-                sanitized_result = _scrub_secret_from_value(
-                    sanitized_result,
-                    payload_val,
-                    replacement,
-                )
-                redacted = True
-                redaction_reason = reason
+            for payload_key, payload_val in payload_items:
+                is_sensitive, reason = detect_password_context(focused, text=payload_val)
+                if is_sensitive:
+                    replacement = f"[REDACTED: len={len(payload_val)}]"
+                    if payload_key.startswith("actions:"):
+                        _, idx_str, leaf = payload_key.split(":", 2)
+                        sanitized_args["actions"][int(idx_str)][leaf] = replacement
+                    else:
+                        sanitized_args[payload_key] = replacement
+                    sanitized_result = _scrub_secret_from_value(
+                        sanitized_result,
+                        payload_val,
+                        replacement,
+                    )
+                    redacted = True
+                    if redaction_reason is None:
+                        redaction_reason = reason
 
         entry = AuditEntry(
             timestamp=datetime.now(timezone.utc).isoformat(),

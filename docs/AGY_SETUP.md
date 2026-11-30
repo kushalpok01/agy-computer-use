@@ -38,8 +38,8 @@ This guide covers reproducible installation, configuration, workspace MCP/rules 
 |---|---|---|
 | `max_long_edge` | `1280` | Maximum pixel dimension of the screenshot/zoom long edge sent to the model. |
 | `coordinate_mode` | `"normalized_1000"` | Coordinate space exposed to tools (`"normalized_1000"` for Gemini 0–1000 grid, or `"pixels"`). |
-| `image_format` | `"PNG"` | Encoded image format (`"PNG"` or `"JPEG"`). |
-| `jpeg_quality` | `85` | JPEG quality (`1..100`) when `image_format = "JPEG"`. |
+| `image_format` | `"JPEG"` | Encoded image format (`"JPEG"` for fast inline vision transfer, `"PNG"`, or `"WEBP"`). |
+| `jpeg_quality` | `80` | JPEG quality (`1..100`) when `image_format = "JPEG"`. |
 | `monitor_index` | `0` | `mss` monitor index (`0` = full virtual desktop across all monitors, `1..N` = individual monitor). |
 | `always_exclude_processes` | `["antigravity.exe", "agy.exe"]` | Processes always excluded from screenshots and automation. Host terminal/IDE ancestors are detected dynamically up to (and stopping strictly before) Windows shell/OS processes such as `explorer.exe`, `services.exe`, `winlogon.exe`, and `dwm.exe`. |
 

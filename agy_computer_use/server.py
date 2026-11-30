@@ -23,7 +23,7 @@ except ImportError:  # pragma: no cover - fallback for older mcp SDK layouts
 
 from mcp.types import CallToolResult, ImageContent, TextContent
 from mss.exception import ScreenShotError
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from agy_computer_use import coords
 from agy_computer_use.approvals import (
@@ -65,6 +65,7 @@ SECURITY_NOTICE: str = (
 
 TOOL_NAMES: tuple[str, ...] = (
     "screenshot",
+    "batch",
     "click",
     "double_click",
     "right_click",
@@ -100,6 +101,7 @@ class PointArgs(BaseModel):
 
     x: float
     y: float
+    include_screenshot: bool = True
 
     @field_validator("x", "y")
     @classmethod
@@ -125,6 +127,7 @@ class DragArgs(BaseModel):
     button: Literal["left", "right", "middle"] = "left"
     duration: float | None = Field(default=None, ge=0.0)
     steps: int | None = Field(default=None, ge=1)
+    include_screenshot: bool = True
 
     @field_validator("x1", "y1", "x2", "y2")
     @classmethod
@@ -152,6 +155,7 @@ class TypeTextArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     text: str
+    include_screenshot: bool = True
 
 
 class KeyArgs(BaseModel):
@@ -160,6 +164,7 @@ class KeyArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     combo: str = Field(min_length=1)
+    include_screenshot: bool = True
 
     @field_validator("combo")
     @classmethod
@@ -174,11 +179,94 @@ class WaitArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     seconds: float = Field(ge=0.0)
+    include_screenshot: bool = True
 
     @field_validator("seconds")
     @classmethod
     def _check_finite_seconds(cls, value: float) -> float:
         return _validate_finite(value, "seconds")
+
+
+class BatchStep(BaseModel):
+    """Single action step inside a batched sequential GUI request."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal[
+        "click",
+        "double_click",
+        "right_click",
+        "mouse_move",
+        "drag",
+        "scroll",
+        "type_text",
+        "key",
+        "wait",
+    ]
+    x: float | None = None
+    y: float | None = None
+    x1: float | None = None
+    y1: float | None = None
+    x2: float | None = None
+    y2: float | None = None
+    button: Literal["left", "right", "middle"] = "left"
+    dx: int = 0
+    dy: int = 0
+    text: str | None = None
+    combo: str | None = None
+    seconds: float | None = Field(default=None, ge=0.0)
+    duration: float | None = Field(default=None, ge=0.0)
+    steps: int | None = Field(default=None, ge=1)
+
+    @field_validator("x", "y", "x1", "y1", "x2", "y2")
+    @classmethod
+    def _check_finite_coords(cls, value: float | None) -> float | None:
+        if value is not None:
+            return _validate_finite(value, "coordinate")
+        return None
+
+    @field_validator("seconds")
+    @classmethod
+    def _check_finite_seconds(cls, value: float | None) -> float | None:
+        if value is not None:
+            return _validate_finite(value, "seconds")
+        return None
+
+    @field_validator("duration")
+    @classmethod
+    def _check_finite_duration(cls, value: float | None) -> float | None:
+        if value is not None:
+            return _validate_finite(value, "duration")
+        return None
+
+    @model_validator(mode="after")
+    def _validate_required_fields(self) -> BatchStep:
+        act = self.action
+        if act in ("click", "double_click", "right_click", "mouse_move", "scroll"):
+            if self.x is None or self.y is None:
+                raise ValueError(f"action={act!r} requires numeric 'x' and 'y'")
+        elif act == "drag":
+            if self.x1 is None or self.y1 is None or self.x2 is None or self.y2 is None:
+                raise ValueError("action='drag' requires numeric 'x1', 'y1', 'x2', and 'y2'")
+        elif act == "type_text":
+            if self.text is None:
+                raise ValueError("action='type_text' requires 'text'")
+        elif act == "key":
+            if not self.combo or not self.combo.strip():
+                raise ValueError("action='key' requires non-empty 'combo'")
+            parse_key_combo(self.combo)
+        elif act == "wait":
+            if self.seconds is None:
+                raise ValueError("action='wait' requires non-negative 'seconds'")
+        return self
+
+
+class BatchArgs(BaseModel):
+    """Sequential batch of predictable same-window actions."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    actions: list[BatchStep] = Field(min_length=1, max_length=25)
 
 
 class ZoomArgs(BaseModel):
@@ -795,6 +883,7 @@ class ComputerUseService:
         args: dict[str, Any],
         apply_post_delay: bool = True,
         track_unchanged: bool = True,
+        include_screenshot: bool = True,
     ) -> CallToolResult:
         if result.status == "aborted_by_user":
             return self._aborted_response(
@@ -814,6 +903,19 @@ class ComputerUseService:
                 args=args,
                 payload=payload,
                 is_error=True,
+            )
+
+        if not include_screenshot:
+            payload = result.model_dump(mode="json")
+            if app is not None:
+                payload["app"] = app
+            return self._finalize_tool(
+                tool=tool,
+                app=app,
+                args=args,
+                payload=payload,
+                image_content=None,
+                is_error=False,
             )
 
         if (
@@ -1025,13 +1127,16 @@ class ComputerUseService:
         x: float,
         y: float,
         button: Literal["left", "right", "middle"] = "left",
+        include_screenshot: bool = True,
     ) -> CallToolResult:
         """Click the specified mouse button at (x, y) on an approved window."""
         raw_args: dict[str, Any] = {"x": x, "y": y, "button": button}
+        if not include_screenshot:
+            raw_args["include_screenshot"] = False
         if self.abort_state.is_aborted():
             return self._aborted_response(tool="click", args=raw_args)
         try:
-            args = ClickArgs(x=x, y=y, button=button)
+            args = ClickArgs(x=x, y=y, button=button, include_screenshot=include_screenshot)
         except ValidationError as exc:
             return self._validation_error(
                 tool="click",
@@ -1077,15 +1182,23 @@ class ComputerUseService:
             tool="click",
             app=decision.app_name,
             args=raw_args,
+            include_screenshot=args.include_screenshot,
         )
 
-    def double_click(self, x: float, y: float) -> CallToolResult:
+    def double_click(
+        self,
+        x: float,
+        y: float,
+        include_screenshot: bool = True,
+    ) -> CallToolResult:
         """Double-click the left mouse button at (x, y) on an approved window."""
         raw_args: dict[str, Any] = {"x": x, "y": y}
+        if not include_screenshot:
+            raw_args["include_screenshot"] = False
         if self.abort_state.is_aborted():
             return self._aborted_response(tool="double_click", args=raw_args)
         try:
-            args = PointArgs(x=x, y=y)
+            args = PointArgs(x=x, y=y, include_screenshot=include_screenshot)
         except ValidationError as exc:
             return self._validation_error(
                 tool="double_click",
@@ -1130,15 +1243,23 @@ class ComputerUseService:
             tool="double_click",
             app=decision.app_name,
             args=raw_args,
+            include_screenshot=args.include_screenshot,
         )
 
-    def right_click(self, x: float, y: float) -> CallToolResult:
+    def right_click(
+        self,
+        x: float,
+        y: float,
+        include_screenshot: bool = True,
+    ) -> CallToolResult:
         """Right-click at (x, y) on an approved window."""
         raw_args: dict[str, Any] = {"x": x, "y": y}
+        if not include_screenshot:
+            raw_args["include_screenshot"] = False
         if self.abort_state.is_aborted():
             return self._aborted_response(tool="right_click", args=raw_args)
         try:
-            args = PointArgs(x=x, y=y)
+            args = PointArgs(x=x, y=y, include_screenshot=include_screenshot)
         except ValidationError as exc:
             return self._validation_error(
                 tool="right_click",
@@ -1183,15 +1304,23 @@ class ComputerUseService:
             tool="right_click",
             app=decision.app_name,
             args=raw_args,
+            include_screenshot=args.include_screenshot,
         )
 
-    def mouse_move(self, x: float, y: float) -> CallToolResult:
+    def mouse_move(
+        self,
+        x: float,
+        y: float,
+        include_screenshot: bool = True,
+    ) -> CallToolResult:
         """Move the mouse cursor to (x, y) over an approved window."""
         raw_args: dict[str, Any] = {"x": x, "y": y}
+        if not include_screenshot:
+            raw_args["include_screenshot"] = False
         if self.abort_state.is_aborted():
             return self._aborted_response(tool="mouse_move", args=raw_args)
         try:
-            args = PointArgs(x=x, y=y)
+            args = PointArgs(x=x, y=y, include_screenshot=include_screenshot)
         except ValidationError as exc:
             return self._validation_error(
                 tool="mouse_move",
@@ -1236,6 +1365,7 @@ class ComputerUseService:
             tool="mouse_move",
             app=decision.app_name,
             args=raw_args,
+            include_screenshot=args.include_screenshot,
         )
 
     def drag(
@@ -1247,6 +1377,7 @@ class ComputerUseService:
         button: Literal["left", "right", "middle"] = "left",
         duration: float | None = None,
         steps: int | None = None,
+        include_screenshot: bool = True,
     ) -> CallToolResult:
         """Drag from (x1, y1) to (x2, y2) across approved window(s)."""
         raw_args: dict[str, Any] = {
@@ -1258,6 +1389,8 @@ class ComputerUseService:
             "duration": duration,
             "steps": steps,
         }
+        if not include_screenshot:
+            raw_args["include_screenshot"] = False
         if self.abort_state.is_aborted():
             return self._aborted_response(tool="drag", args=raw_args)
         try:
@@ -1269,6 +1402,7 @@ class ComputerUseService:
                 button=button,
                 duration=duration,
                 steps=steps,
+                include_screenshot=include_screenshot,
             )
         except ValidationError as exc:
             return self._validation_error(
@@ -1320,15 +1454,31 @@ class ComputerUseService:
             tool="drag",
             app=app_label,
             args=raw_args,
+            include_screenshot=args.include_screenshot,
         )
 
-    def scroll(self, x: float, y: float, dx: int = 0, dy: int = 0) -> CallToolResult:
+    def scroll(
+        self,
+        x: float,
+        y: float,
+        dx: int = 0,
+        dy: int = 0,
+        include_screenshot: bool = True,
+    ) -> CallToolResult:
         """Scroll horizontally (dx) and vertically (dy) at (x, y) on an approved window."""
         raw_args: dict[str, Any] = {"x": x, "y": y, "dx": dx, "dy": dy}
+        if not include_screenshot:
+            raw_args["include_screenshot"] = False
         if self.abort_state.is_aborted():
             return self._aborted_response(tool="scroll", args=raw_args)
         try:
-            args = ScrollArgs(x=x, y=y, dx=dx, dy=dy)
+            args = ScrollArgs(
+                x=x,
+                y=y,
+                dx=dx,
+                dy=dy,
+                include_screenshot=include_screenshot,
+            )
         except ValidationError as exc:
             return self._validation_error(
                 tool="scroll",
@@ -1375,15 +1525,22 @@ class ComputerUseService:
             tool="scroll",
             app=decision.app_name,
             args=raw_args,
+            include_screenshot=args.include_screenshot,
         )
 
-    def type_text(self, text: str) -> CallToolResult:
+    def type_text(
+        self,
+        text: str,
+        include_screenshot: bool = True,
+    ) -> CallToolResult:
         """Type Unicode text into a foreground window approved for full tier."""
         raw_args: dict[str, Any] = {"text": text}
+        if not include_screenshot:
+            raw_args["include_screenshot"] = False
         if self.abort_state.is_aborted():
             return self._aborted_response(tool="type_text", args=raw_args)
         try:
-            args = TypeTextArgs(text=text)
+            args = TypeTextArgs(text=text, include_screenshot=include_screenshot)
         except ValidationError as exc:
             return self._validation_error(
                 tool="type_text",
@@ -1412,15 +1569,22 @@ class ComputerUseService:
             tool="type_text",
             app=decision.app_name,
             args=raw_args,
+            include_screenshot=args.include_screenshot,
         )
 
-    def key(self, combo: str) -> CallToolResult:
+    def key(
+        self,
+        combo: str,
+        include_screenshot: bool = True,
+    ) -> CallToolResult:
         """Press and release a key or shortcut combo on a foreground window approved for full tier."""
         raw_args: dict[str, Any] = {"combo": combo}
+        if not include_screenshot:
+            raw_args["include_screenshot"] = False
         if self.abort_state.is_aborted():
             return self._aborted_response(tool="key", args=raw_args)
         try:
-            args = KeyArgs(combo=combo)
+            args = KeyArgs(combo=combo, include_screenshot=include_screenshot)
         except ValidationError as exc:
             return self._validation_error(
                 tool="key",
@@ -1449,15 +1613,22 @@ class ComputerUseService:
             tool="key",
             app=decision.app_name,
             args=raw_args,
+            include_screenshot=args.include_screenshot,
         )
 
-    def wait(self, seconds: float) -> CallToolResult:
+    def wait(
+        self,
+        seconds: float,
+        include_screenshot: bool = True,
+    ) -> CallToolResult:
         """Wait up to 10.0 seconds (abortable immediately via kill switch) then capture."""
         raw_args: dict[str, Any] = {"seconds": seconds}
+        if not include_screenshot:
+            raw_args["include_screenshot"] = False
         if self.abort_state.is_aborted():
             return self._aborted_response(tool="wait", args=raw_args)
         try:
-            args = WaitArgs(seconds=seconds)
+            args = WaitArgs(seconds=seconds, include_screenshot=include_screenshot)
         except ValidationError as exc:
             return self._validation_error(
                 tool="wait",
@@ -1480,12 +1651,202 @@ class ComputerUseService:
             "requested_seconds": requested,
             "effective_seconds": effective,
         }
+        if not args.include_screenshot:
+            return self._finalize_tool(
+                tool="wait",
+                app=None,
+                args=raw_args,
+                payload=payload,
+                image_content=None,
+                is_error=False,
+            )
         return self._attach_fresh_screenshot(
             payload,
             tool="wait",
             app=None,
             args=raw_args,
             track_unchanged=False,
+        )
+
+    def _dispatch_batch_step(self, step: BatchStep) -> CallToolResult:
+        act = step.action
+        if act == "click":
+            return self.click(
+                x=step.x,  # type: ignore[arg-type]
+                y=step.y,  # type: ignore[arg-type]
+                button=step.button,
+                include_screenshot=False,
+            )
+        if act == "double_click":
+            return self.double_click(
+                x=step.x,  # type: ignore[arg-type]
+                y=step.y,  # type: ignore[arg-type]
+                include_screenshot=False,
+            )
+        if act == "right_click":
+            return self.right_click(
+                x=step.x,  # type: ignore[arg-type]
+                y=step.y,  # type: ignore[arg-type]
+                include_screenshot=False,
+            )
+        if act == "mouse_move":
+            return self.mouse_move(
+                x=step.x,  # type: ignore[arg-type]
+                y=step.y,  # type: ignore[arg-type]
+                include_screenshot=False,
+            )
+        if act == "drag":
+            return self.drag(
+                x1=step.x1,  # type: ignore[arg-type]
+                y1=step.y1,  # type: ignore[arg-type]
+                x2=step.x2,  # type: ignore[arg-type]
+                y2=step.y2,  # type: ignore[arg-type]
+                button=step.button,
+                duration=step.duration,
+                steps=step.steps,
+                include_screenshot=False,
+            )
+        if act == "scroll":
+            return self.scroll(
+                x=step.x,  # type: ignore[arg-type]
+                y=step.y,  # type: ignore[arg-type]
+                dx=step.dx,
+                dy=step.dy,
+                include_screenshot=False,
+            )
+        if act == "type_text":
+            return self.type_text(
+                text=step.text,  # type: ignore[arg-type]
+                include_screenshot=False,
+            )
+        if act == "key":
+            return self.key(
+                combo=step.combo,  # type: ignore[arg-type]
+                include_screenshot=False,
+            )
+        if act == "wait":
+            return self.wait(
+                seconds=step.seconds,  # type: ignore[arg-type]
+                include_screenshot=False,
+            )
+        raise ValueError(f"Unsupported batch action: {act!r}")
+
+    def batch(self, actions: list[dict[str, Any]] | list[BatchStep]) -> CallToolResult:
+        """Execute a sequential batch of GUI actions with short-circuit error handling and one screenshot."""
+        raw_actions: Any = (
+            [
+                item if isinstance(item, dict) else item.model_dump(exclude_none=True)
+                for item in actions
+            ]
+            if isinstance(actions, list)
+            else actions
+        )
+        raw_args: dict[str, Any] = {"actions": raw_actions}
+        if self.abort_state.is_aborted():
+            return self._aborted_response(tool="batch", args=raw_args)
+        try:
+            parsed = BatchArgs(actions=actions)  # type: ignore[arg-type]
+        except ValidationError as exc:
+            return self._validation_error(
+                tool="batch",
+                args=raw_args,
+                message=_format_validation_error(exc),
+            )
+
+        if (lock_res := self._ensure_session_lock(tool="batch", args=raw_args)) is not None:
+            return lock_res
+        if (stall_res := self._check_stall_cap(tool="batch", args=raw_args)) is not None:
+            return stall_res
+
+        completed_steps: list[dict[str, Any]] = []
+        last_app: str | None = None
+
+        for idx, step in enumerate(parsed.actions):
+            if self.abort_state.is_aborted():
+                return self._aborted_response(tool="batch", args=raw_args, app=last_app)
+
+            step_res = self._dispatch_batch_step(step)
+            step_payload = dict(step_res.structured_content or {})
+            if isinstance(step_payload.get("app"), str):
+                last_app = step_payload["app"]
+
+            if step_res.is_error:
+                if step_payload.get("status") == "aborted_by_user":
+                    return self._aborted_response(
+                        tool="batch",
+                        args=raw_args,
+                        app=last_app,
+                        details=step_payload,
+                    )
+                skipped_steps = [
+                    {
+                        "index": skip_idx,
+                        "action": pending.action,
+                        "status": "not_executed",
+                        "reason": "Not executed: an earlier action in this batch failed.",
+                    }
+                    for skip_idx, pending in enumerate(parsed.actions[idx + 1 :], start=idx + 1)
+                ]
+                error_payload: dict[str, Any] = {
+                    "status": str(step_payload.get("status") or "error"),
+                    "action": "batch",
+                    "error": str(
+                        step_payload.get("error")
+                        or step_payload.get("reason")
+                        or f"Batch step {idx} ({step.action}) failed."
+                    ),
+                    "failed_step_index": idx,
+                    "failed_step": step_payload,
+                    "completed_steps": completed_steps,
+                    "skipped_steps": skipped_steps,
+                }
+                return self._attach_fresh_screenshot(
+                    error_payload,
+                    tool="batch",
+                    app=last_app,
+                    args=raw_args,
+                    is_error=True,
+                    track_unchanged=False,
+                )
+
+            completed_steps.append({"index": idx, **step_payload})
+
+            if (
+                idx + 1 < len(parsed.actions)
+                and not self.config.input.dry_run
+                and step.action != "wait"
+                and self.config.input.batch_step_delay > 0.0
+            ):
+                if (
+                    self.abort_state.wait(self.config.input.batch_step_delay)
+                    or self.abort_state.is_aborted()
+                ):
+                    return self._aborted_response(tool="batch", args=raw_args, app=last_app)
+
+        if (
+            not self.config.input.dry_run
+            and parsed.actions[-1].action != "wait"
+            and self.config.input.post_action_delay > 0.0
+        ):
+            if (
+                self.abort_state.wait(self.config.input.post_action_delay)
+                or self.abort_state.is_aborted()
+            ):
+                return self._aborted_response(tool="batch", args=raw_args, app=last_app)
+
+        payload: dict[str, Any] = {
+            "status": "ok",
+            "action": "batch",
+            "step_count": len(parsed.actions),
+            "completed_steps": completed_steps,
+        }
+        return self._attach_fresh_screenshot(
+            payload,
+            tool="batch",
+            app=last_app,
+            args=raw_args,
+            is_error=False,
+            track_unchanged=True,
         )
 
     def cursor_position(self) -> CallToolResult:
@@ -1520,7 +1881,7 @@ def create_server(
     name: str = "agy-computer-use",
     release_hardware_inputs: bool = False,
 ) -> tuple[MCPServer, ComputerUseService]:
-    """Create an MCPServer with the 14 computer-use tools registered (no reset tool)."""
+    """Create an MCPServer with the 15 computer-use tools registered (no reset tool)."""
     svc = (
         service
         if service is not None
@@ -1541,6 +1902,17 @@ def create_server(
         return svc.screenshot()
 
     @mcp_server.tool(
+        name="batch",
+        description=svc.tool_description(
+            "Execute a sequential batch of GUI actions (click, type_text, key, scroll, "
+            "mouse_move, drag, wait) in one call, short-circuiting on any error or abort "
+            "and returning one final screenshot."
+        ),
+    )
+    def batch(actions: list[BatchStep]) -> CallToolResult:
+        return svc.batch(actions=actions)
+
+    @mcp_server.tool(
         name="click",
         description=svc.tool_description(
             "Click a mouse button ('left', 'right', or 'middle') at (x, y)."
@@ -1550,29 +1922,42 @@ def create_server(
         x: float,
         y: float,
         button: Literal["left", "right", "middle"] = "left",
+        include_screenshot: bool = True,
     ) -> CallToolResult:
-        return svc.click(x=x, y=y, button=button)
+        return svc.click(x=x, y=y, button=button, include_screenshot=include_screenshot)
 
     @mcp_server.tool(
         name="double_click",
         description=svc.tool_description("Double-click the left mouse button at (x, y)."),
     )
-    def double_click(x: float, y: float) -> CallToolResult:
-        return svc.double_click(x=x, y=y)
+    def double_click(
+        x: float,
+        y: float,
+        include_screenshot: bool = True,
+    ) -> CallToolResult:
+        return svc.double_click(x=x, y=y, include_screenshot=include_screenshot)
 
     @mcp_server.tool(
         name="right_click",
         description=svc.tool_description("Right-click at (x, y)."),
     )
-    def right_click(x: float, y: float) -> CallToolResult:
-        return svc.right_click(x=x, y=y)
+    def right_click(
+        x: float,
+        y: float,
+        include_screenshot: bool = True,
+    ) -> CallToolResult:
+        return svc.right_click(x=x, y=y, include_screenshot=include_screenshot)
 
     @mcp_server.tool(
         name="mouse_move",
         description=svc.tool_description("Move the mouse cursor to (x, y)."),
     )
-    def mouse_move(x: float, y: float) -> CallToolResult:
-        return svc.mouse_move(x=x, y=y)
+    def mouse_move(
+        x: float,
+        y: float,
+        include_screenshot: bool = True,
+    ) -> CallToolResult:
+        return svc.mouse_move(x=x, y=y, include_screenshot=include_screenshot)
 
     @mcp_server.tool(
         name="drag",
@@ -1588,6 +1973,7 @@ def create_server(
         button: Literal["left", "right", "middle"] = "left",
         duration: float | None = None,
         steps: int | None = None,
+        include_screenshot: bool = True,
     ) -> CallToolResult:
         return svc.drag(
             x1=x1,
@@ -1597,6 +1983,7 @@ def create_server(
             button=button,
             duration=duration,
             steps=steps,
+            include_screenshot=include_screenshot,
         )
 
     @mcp_server.tool(
@@ -1605,8 +1992,14 @@ def create_server(
             "Scroll horizontally (dx) and vertically (dy) at (x, y)."
         ),
     )
-    def scroll(x: float, y: float, dx: int = 0, dy: int = 0) -> CallToolResult:
-        return svc.scroll(x=x, y=y, dx=dx, dy=dy)
+    def scroll(
+        x: float,
+        y: float,
+        dx: int = 0,
+        dy: int = 0,
+        include_screenshot: bool = True,
+    ) -> CallToolResult:
+        return svc.scroll(x=x, y=y, dx=dx, dy=dy, include_screenshot=include_screenshot)
 
     @mcp_server.tool(
         name="type_text",
@@ -1614,8 +2007,11 @@ def create_server(
             "Type Unicode text into the currently focused approved window."
         ),
     )
-    def type_text(text: str) -> CallToolResult:
-        return svc.type_text(text=text)
+    def type_text(
+        text: str,
+        include_screenshot: bool = True,
+    ) -> CallToolResult:
+        return svc.type_text(text=text, include_screenshot=include_screenshot)
 
     @mcp_server.tool(
         name="key",
@@ -1623,8 +2019,11 @@ def create_server(
             "Press and release a key or shortcut combination (e.g., 'ctrl+c', 'enter')."
         ),
     )
-    def key(combo: str) -> CallToolResult:
-        return svc.key(combo=combo)
+    def key(
+        combo: str,
+        include_screenshot: bool = True,
+    ) -> CallToolResult:
+        return svc.key(combo=combo, include_screenshot=include_screenshot)
 
     @mcp_server.tool(
         name="wait",
@@ -1632,8 +2031,11 @@ def create_server(
             "Pause for up to 10 seconds before capturing a fresh screenshot."
         ),
     )
-    def wait(seconds: float) -> CallToolResult:
-        return svc.wait(seconds=seconds)
+    def wait(
+        seconds: float,
+        include_screenshot: bool = True,
+    ) -> CallToolResult:
+        return svc.wait(seconds=seconds, include_screenshot=include_screenshot)
 
     @mcp_server.tool(
         name="cursor_position",

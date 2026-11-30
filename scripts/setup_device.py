@@ -51,6 +51,25 @@ def _update_config_toml_dry_run(config_path: Path, *, live: bool) -> None:
     config_path.write_text(new_text, encoding="utf-8")
 
 
+EAGER_TOOL_NAMES: tuple[str, ...] = (
+    "screenshot",
+    "batch",
+    "click",
+    "double_click",
+    "right_click",
+    "mouse_move",
+    "drag",
+    "scroll",
+    "type_text",
+    "key",
+    "wait",
+    "cursor_position",
+    "zoom",
+    "list_apps",
+    "request_app_access",
+)
+
+
 def _build_mcp_config(
     *,
     python_path: Path,
@@ -72,11 +91,7 @@ def _build_mcp_config(
                     "AGY_CU_CONFIG": str(config_path),
                 },
                 "timeoutSeconds": 180,
-                "tools": {
-                    "screenshot": {
-                        "eager": True,
-                    }
-                },
+                "tools": {name: {"eager": True} for name in EAGER_TOOL_NAMES},
             }
         }
     }

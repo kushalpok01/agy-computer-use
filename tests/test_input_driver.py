@@ -441,26 +441,29 @@ def test_type_text_unicode_surrogates_newline_chunking_and_abort() -> None:
     sample = "é你\n🚀a"
     res = driver.type_text(sample)
     assert res.status == "ok"
-    assert res.details["chunks"] == 2
-    assert len(batches) == 2
+    assert res.details["chunks"] == 3
+    assert len(batches) == 3
 
-    # First chunk: "é你\n"
+    # First chunk: "é你" (Unicode characters kept separate from VK_RETURN)
     chunk1 = batches[0]
     assert chunk1[0]["wScan"] == ord("é")
     assert chunk1[0]["dwFlags"] == _KEYEVENTF_UNICODE
     assert chunk1[1]["dwFlags"] == (_KEYEVENTF_UNICODE | _KEYEVENTF_KEYUP)
     assert chunk1[2]["wScan"] == ord("你")
-    # '\n' via VK_RETURN (0x0D)
-    assert chunk1[4]["wVk"] == 0x0D
-    assert chunk1[4]["dwFlags"] == 0
-    assert chunk1[5]["wVk"] == 0x0D
-    assert chunk1[5]["dwFlags"] == _KEYEVENTF_KEYUP
 
-    # Second chunk: "🚀a" -> astral surrogate pair (0xD83D, 0xDE80) then 'a'
+    # Second chunk: standalone '\n' via VK_RETURN (0x0D)
     chunk2 = batches[1]
-    assert chunk2[0]["wScan"] == 0xD83D
-    assert chunk2[2]["wScan"] == 0xDE80
-    assert chunk2[4]["wScan"] == ord("a")
+    assert len(chunk2) == 2
+    assert chunk2[0]["wVk"] == 0x0D
+    assert chunk2[0]["dwFlags"] == 0
+    assert chunk2[1]["wVk"] == 0x0D
+    assert chunk2[1]["dwFlags"] == _KEYEVENTF_KEYUP
+
+    # Third chunk: "🚀a" -> astral surrogate pair (0xD83D, 0xDE80) then 'a'
+    chunk3 = batches[2]
+    assert chunk3[0]["wScan"] == 0xD83D
+    assert chunk3[2]["wScan"] == 0xDE80
+    assert chunk3[4]["wScan"] == ord("a")
 
     # Abort between chunks
     abort2 = AbortState()

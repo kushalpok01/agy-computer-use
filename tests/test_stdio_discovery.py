@@ -67,7 +67,7 @@ def test_real_stdio_server_discovery_and_startup_log(tmp_path: Path) -> None:
     tools = asyncio.run(_discover())
     names = [t.name for t in tools]
     assert set(names) == set(TOOL_NAMES)
-    assert len(names) == 14
+    assert len(names) == 15
     assert not any("reset" in n.lower() for n in names)
     assert not any("startup" in n.lower() or "diagnostic" in n.lower() for n in names)
 
@@ -121,9 +121,10 @@ def test_workspace_mcp_config_and_rules_valid() -> None:
     assert Path(dry["command"]) == VENV_PYTHON
     assert "--dry-run" in dry["args"]
     assert dry["tools"]["screenshot"]["eager"] is True
-    for tool_name, tool_cfg in dry["tools"].items():
-        if tool_name != "screenshot":
-            assert tool_cfg.get("background") != "always"
+    for tool_name in TOOL_NAMES:
+        tool_cfg = dry["tools"][tool_name]
+        assert tool_cfg["eager"] is True
+        assert tool_cfg.get("background") != "always"
 
     # Single entry avoids Antigravity's workspace loader spawning "disabled": true
     # entries and racing on SessionLock.

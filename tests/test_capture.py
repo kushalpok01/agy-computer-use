@@ -337,3 +337,32 @@ def test_live_windows_capture_smoke() -> None:
     assert result.metadata["scale"] > 0
     assert result.metadata["display_dpi_scale"] >= 1.0
     assert len(list_visible_windows()) > 0
+
+
+def test_resolve_process_name_ttl_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    from agy_computer_use import capture as cap_mod
+
+    now = [100.0]
+    calls = 0
+
+    class FakeProc:
+        def __init__(self, pid: int) -> None:
+            self.pid = pid
+
+        def name(self) -> str:
+            nonlocal calls
+            calls += 1
+            return "notepad.exe"
+
+    monkeypatch.setattr(cap_mod.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(cap_mod.psutil, "Process", FakeProc)
+    with cap_mod._PID_CACHE_LOCK:
+        cap_mod._PID_NAME_CACHE.clear()
+
+    assert cap_mod._resolve_process_name(4242) == "notepad.exe"
+    assert cap_mod._resolve_process_name(4242) == "notepad.exe"
+    assert calls == 1
+
+    now[0] += cap_mod._PID_CACHE_TTL_SECONDS + 0.5
+    assert cap_mod._resolve_process_name(4242) == "notepad.exe"
+    assert calls == 2

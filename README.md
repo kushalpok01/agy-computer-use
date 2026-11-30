@@ -23,20 +23,21 @@ Built and live-tested on **Windows 11** (`125%` DPI scaling, `normalized_1000` c
 
 ---
 
-## MCP Tools (14)
+## MCP Tools (15)
 
 | Tool | Purpose |
 | :--- | :--- |
 | `screenshot` *(eager)* | Capture an isolated desktop screenshot (`0-1000` normalized coordinates, origin top-left). |
-| `zoom` | High-resolution (`1.0` scale) crop of `(x1, y1, x2, y2)` for reading small text/UI. |
-| `list_apps` | List visible desktop apps, their approval tier, category cap, and `session_denied` state. |
-| `request_app_access` | Request session-only `view_only`, `click_only`, or `full` access via native dialog. |
-| `click` / `double_click` / `right_click` | Mouse clicks at `(x, y)`. |
-| `mouse_move` / `drag` / `scroll` | Pointer movement, interpolated drag `(x1, y1) -> (x2, y2)`, and scroll wheel. |
-| `type_text` | Chunked UTF-16LE Unicode text input into the focused approved window. |
-| `key` | Keyboard key or shortcut combo (e.g., `ctrl+a`, `ctrl+c`, `enter`). |
-| `wait` | Abort-aware pause (capped at 10s) followed by a fresh screenshot. |
-| `cursor_position` | Return current cursor coordinates in model space plus a fresh screenshot. |
+| `batch` *(eager)* | Execute a sequential list of GUI actions in one round-trip, short-circuiting on error/abort and returning one screenshot. |
+| `zoom` *(eager)* | High-resolution (`1.0` scale) crop of `(x1, y1, x2, y2)` for reading small text/UI. |
+| `list_apps` *(eager)* | List visible desktop apps, their approval tier, category cap, and `session_denied` state. |
+| `request_app_access` *(eager)* | Request session-only `view_only`, `click_only`, or `full` access via native dialog. |
+| `click` / `double_click` / `right_click` *(eager)* | Mouse clicks at `(x, y)` (supports `include_screenshot=false` for chaining). |
+| `mouse_move` / `drag` / `scroll` *(eager)* | Pointer movement, interpolated drag `(x1, y1) -> (x2, y2)`, and scroll wheel. |
+| `type_text` *(eager)* | Chunked UTF-16LE Unicode text input into the focused approved window. |
+| `key` *(eager)* | Keyboard key or shortcut combo (e.g., `ctrl+a`, `ctrl+c`, `enter`). |
+| `wait` *(eager)* | Abort-aware pause (capped at 10s) followed by a fresh screenshot. |
+| `cursor_position` *(eager)* | Return current cursor coordinates in model space plus a fresh screenshot. |
 
 ---
 

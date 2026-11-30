@@ -13,9 +13,21 @@
       },
       "timeoutSeconds": 180,
       "tools": {
-        "screenshot": {
-          "eager": true
-        }
+        "screenshot": { "eager": true },
+        "batch": { "eager": true },
+        "click": { "eager": true },
+        "double_click": { "eager": true },
+        "right_click": { "eager": true },
+        "mouse_move": { "eager": true },
+        "drag": { "eager": true },
+        "scroll": { "eager": true },
+        "type_text": { "eager": true },
+        "key": { "eager": true },
+        "wait": { "eager": true },
+        "cursor_position": { "eager": true },
+        "zoom": { "eager": true },
+        "list_apps": { "eager": true },
+        "request_app_access": { "eager": true }
       }
     }
   }

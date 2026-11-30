@@ -1,8 +1,8 @@
 [capture]
 max_long_edge = 1280
 coordinate_mode = "normalized_1000"
-image_format = "PNG"
-jpeg_quality = 85
+image_format = "JPEG"
+jpeg_quality = 80
 monitor_index = 0
 always_exclude_processes = [
     "antigravity.exe",
@@ -12,7 +12,7 @@ always_exclude_processes = [
 [safety]
 killswitch_key = "esc"
 killswitch_secondary_combo = "ctrl+shift+q"
-max_actions_per_minute = 30
+max_actions_per_minute = 90
 max_approval_prompts_per_minute = 6
 max_actions_without_change = 5
 window_isolation_mode = "mask"
@@ -33,7 +33,8 @@ drag_duration = 0.25
 drag_steps = 20
 type_chunk_size = 8
 type_chunk_delay = 0.015
-post_action_delay = 0.15
+post_action_delay = 0.05
+batch_step_delay = 0.04
 
 [debug]
 save_screenshots = false

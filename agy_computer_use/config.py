@@ -31,8 +31,8 @@ class CaptureConfig(BaseModel):
 
     max_long_edge: int = Field(default=1280, gt=0)
     coordinate_mode: Literal["normalized_1000", "pixels"] = "normalized_1000"
-    image_format: Literal["PNG", "JPEG", "WEBP"] = "PNG"
-    jpeg_quality: int = Field(default=85, ge=1, le=100)
+    image_format: Literal["PNG", "JPEG", "WEBP"] = "JPEG"
+    jpeg_quality: int = Field(default=80, ge=1, le=100)
     monitor_index: int = Field(default=0, ge=0)
     always_exclude_processes: list[str] = Field(
         default_factory=lambda: list(DEFAULT_EXCLUDED_PROCESSES)
@@ -75,7 +75,8 @@ class InputConfig(BaseModel):
     drag_steps: int = Field(default=20, ge=1)
     type_chunk_size: int = Field(default=8, ge=1)
     type_chunk_delay: float = Field(default=0.015, ge=0.0)
-    post_action_delay: float = Field(default=0.15, ge=0.0)
+    post_action_delay: float = Field(default=0.05, ge=0.0)
+    batch_step_delay: float = Field(default=0.04, ge=0.0)
 
 
 class DebugConfig(BaseModel):

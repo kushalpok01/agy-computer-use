@@ -457,6 +457,11 @@ def _win32_send_input(events: list[dict[str, Any]]) -> int:
     if sys.platform != "win32":
         raise RuntimeError("Win32 SendInput is only supported on Windows")
 
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    map_vk = user32.MapVirtualKeyW
+    map_vk.argtypes = [wintypes.UINT, wintypes.UINT]
+    map_vk.restype = wintypes.UINT
+
     structs: list[_INPUT] = []
     for ev in events:
         if ev["type"] == "mouse":
@@ -475,13 +480,18 @@ def _win32_send_input(events: list[dict[str, Any]]) -> int:
                 )
             )
         elif ev["type"] == "keyboard":
+            w_vk = int(ev.get("wVk", 0))
+            w_scan = int(ev.get("wScan", 0))
+            dw_flags = int(ev.get("dwFlags", 0))
+            if w_vk != 0 and w_scan == 0 and not (dw_flags & _KEYEVENTF_UNICODE):
+                w_scan = int(map_vk(w_vk, 0))
             structs.append(
                 _INPUT(
                     type=_INPUT_KEYBOARD,
                     ki=_KEYBDINPUT(
-                        wVk=int(ev.get("wVk", 0)),
-                        wScan=int(ev.get("wScan", 0)),
-                        dwFlags=int(ev.get("dwFlags", 0)),
+                        wVk=w_vk,
+                        wScan=w_scan,
+                        dwFlags=dw_flags,
                         time=0,
                         dwExtraInfo=0,
                     ),
@@ -491,7 +501,6 @@ def _win32_send_input(events: list[dict[str, Any]]) -> int:
             raise ValueError(f"Unsupported event type: {ev['type']!r}")
 
     input_array = (_INPUT * len(structs))(*structs)
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
     send_input = user32.SendInput
     send_input.argtypes = [wintypes.UINT, ctypes.POINTER(_INPUT), ctypes.c_int]
     send_input.restype = wintypes.UINT
@@ -1365,6 +1374,27 @@ class WindowsInputDriver(InputDriver):
             details={"dx": int(dx), "dy": int(dy)},
         )
 
+    @staticmethod
+    def _split_text_chunks(normalized: str, chunk_size: int) -> list[str]:
+        """Split normalized text so newlines form standalone single-character chunks."""
+        chunks: list[str] = []
+        buf: list[str] = []
+        for ch in normalized:
+            if ch == "\n":
+                if buf:
+                    segment = "".join(buf)
+                    for i in range(0, len(segment), chunk_size):
+                        chunks.append(segment[i : i + chunk_size])
+                    buf.clear()
+                chunks.append("\n")
+            else:
+                buf.append(ch)
+        if buf:
+            segment = "".join(buf)
+            for i in range(0, len(segment), chunk_size):
+                chunks.append(segment[i : i + chunk_size])
+        return chunks
+
     def _encode_text_chunk(self, chunk: str) -> list[dict[str, Any]]:
         events: list[dict[str, Any]] = []
         for ch in chunk:
@@ -1390,10 +1420,7 @@ class WindowsInputDriver(InputDriver):
             return rl
 
         normalized = text.replace("\r\n", "\n")
-        chunks = [
-            normalized[i : i + self._type_chunk_size]
-            for i in range(0, len(normalized), self._type_chunk_size)
-        ]
+        chunks = self._split_text_chunks(normalized, self._type_chunk_size)
 
         if self._dry_run:
             self._record_dry_run(

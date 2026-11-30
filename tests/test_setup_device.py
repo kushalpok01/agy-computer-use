@@ -63,6 +63,8 @@ def test_setup_device_workspace_dry_run_rewrites_paths(tmp_path: Path) -> None:
     assert Path(entry["env"]["AGY_CU_CONFIG"]) == (repo / "agy_computer_use" / "config.toml").resolve()
     assert "--dry-run" in entry["args"]
     assert entry["tools"]["screenshot"]["eager"] is True
+    assert len(entry["tools"]) == 15
+    assert all(entry["tools"][t]["eager"] is True for t in mod.EAGER_TOOL_NAMES)
 
     toml_text = (repo / "agy_computer_use" / "config.toml").read_text(encoding="utf-8")
     assert "dry_run = true" in toml_text

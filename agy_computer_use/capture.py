@@ -7,6 +7,8 @@ from ctypes import wintypes
 from dataclasses import dataclass
 from io import BytesIO
 import sys
+import threading
+import time
 from typing import Any, Sequence
 
 import mss
@@ -186,6 +188,32 @@ def _detect_display_dpi_scale(
     return 1.0
 
 
+_PID_CACHE_TTL_SECONDS = 5.0
+_PID_CACHE_MAX_ENTRIES = 512
+_PID_CACHE_LOCK = threading.Lock()
+_PID_NAME_CACHE: dict[int, tuple[float, str]] = {}
+
+
+def _resolve_process_name(pid: int) -> str:
+    """Resolve PID -> process executable name with a short thread-safe TTL cache."""
+    if pid <= 0:
+        return ""
+    now = time.monotonic()
+    with _PID_CACHE_LOCK:
+        cached = _PID_NAME_CACHE.get(pid)
+        if cached is not None and (now - cached[0]) < _PID_CACHE_TTL_SECONDS:
+            return cached[1]
+    try:
+        name = psutil.Process(pid).name() or ""
+    except Exception:
+        name = ""
+    with _PID_CACHE_LOCK:
+        if len(_PID_NAME_CACHE) >= _PID_CACHE_MAX_ENTRIES:
+            _PID_NAME_CACHE.clear()
+        _PID_NAME_CACHE[pid] = (now, name)
+    return name
+
+
 @dataclass
 class WindowRect:
     """Top-level visible window geometry and process identity in screen coordinates."""
@@ -271,12 +299,7 @@ def list_visible_windows() -> list[WindowRect]:
             except Exception:
                 pid = 0
 
-            process_name = ""
-            if pid > 0:
-                try:
-                    process_name = psutil.Process(pid).name() or ""
-                except Exception:
-                    process_name = ""
+            process_name = _resolve_process_name(pid)
 
             try:
                 title = win32gui.GetWindowText(hwnd) or ""
@@ -431,6 +454,26 @@ class ScreenCapture:
         self.monitor_index = monitor_index
         self.always_exclude_processes: tuple[str, ...] = tuple(always_exclude_processes)
         self.dpi_aware = enable_dpi_awareness()
+        self._tls = threading.local()
+
+    def _get_thread_sct(self) -> Any:
+        sct = getattr(self._tls, "sct", None)
+        if sct is None:
+            mss_cls = getattr(mss, "MSS", mss.mss)
+            sct = mss_cls()
+            self._tls.sct = sct
+        return sct
+
+    def _reset_thread_sct(self) -> None:
+        sct = getattr(self._tls, "sct", None)
+        self._tls.sct = None
+        if sct is not None:
+            close_fn = getattr(sct, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:
+                    pass
 
     def get_geometry(
         self,
@@ -440,9 +483,12 @@ class ScreenCapture:
         """Read monitor bounds from mss and OS DPI scale into DisplayGeometry."""
         idx = self.monitor_index if monitor_index is None else monitor_index
         if sct is None:
-            mss_cls = getattr(mss, "MSS", mss.mss)
-            with mss_cls() as own_sct:
+            own_sct = self._get_thread_sct()
+            try:
                 return self._geometry_from_sct(own_sct, idx)
+            except Exception:
+                self._reset_thread_sct()
+                raise
         return self._geometry_from_sct(sct, idx)
 
     def _geometry_from_sct(self, sct: Any, idx: int) -> DisplayGeometry:
@@ -479,9 +525,12 @@ class ScreenCapture:
         sct: Any = None,
     ) -> tuple[DisplayGeometry, Image.Image]:
         if sct is None:
-            mss_cls = getattr(mss, "MSS", mss.mss)
-            with mss_cls() as own_sct:
+            own_sct = self._get_thread_sct()
+            try:
                 return self._grab_from_sct(own_sct, monitor_index)
+            except Exception:
+                self._reset_thread_sct()
+                raise
         return self._grab_from_sct(sct, monitor_index)
 
     def _grab_from_sct(
@@ -547,7 +596,7 @@ class ScreenCapture:
         if self.image_format == "JPEG":
             image.save(buf, format="JPEG", quality=self.jpeg_quality)
             return buf.getvalue(), "image/jpeg"
-        image.save(buf, format="PNG")
+        image.save(buf, format="PNG", compress_level=1)
         return buf.getvalue(), "image/png"
 
     def capture(
@@ -579,7 +628,7 @@ class ScreenCapture:
 
         target_size = (mapper.model_width, mapper.model_height)
         if masked_image.size != target_size:
-            model_image = masked_image.resize(target_size, Image.Resampling.LANCZOS)
+            model_image = masked_image.resize(target_size, Image.Resampling.BILINEAR)
         else:
             model_image = masked_image
 

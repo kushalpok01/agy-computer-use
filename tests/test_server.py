@@ -334,12 +334,12 @@ def _extract_screenshot_meta(payload: dict[str, Any]) -> dict[str, Any]:
     return payload["screenshot"] if "screenshot" in payload else payload
 
 
-def test_list_tools_exact_14_and_no_reset_tool(tmp_path: Path) -> None:
+def test_list_tools_exact_15_and_no_reset_tool(tmp_path: Path) -> None:
     mcp_server, _, _, _ = _make_test_stack(tmp_path, coordinate_mode="normalized_1000")
     tools = asyncio.run(mcp_server.list_tools())
     names = [t.name for t in tools]
     assert set(names) == set(TOOL_NAMES)
-    assert len(names) == 14
+    assert len(names) == 15
     assert not any("reset" in n.lower() for n in names)
 
     for tool in tools:
@@ -352,7 +352,7 @@ def test_list_tools_exact_14_and_no_reset_tool(tmp_path: Path) -> None:
 def test_tool_descriptions_pixels_mode(tmp_path: Path) -> None:
     mcp_server, _, _, _ = _make_test_stack(tmp_path, coordinate_mode="pixels")
     tools = asyncio.run(mcp_server.list_tools())
-    assert len(tools) == 14
+    assert len(tools) == 15
     for tool in tools:
         desc = (tool.description or "").lower()
         assert "downscaled image pixels" in desc
@@ -364,6 +364,7 @@ def test_tool_descriptions_pixels_mode(tmp_path: Path) -> None:
     ("tool_name", "args"),
     [
         ("screenshot", {}),
+        ("batch", {"actions": [{"action": "click", "x": 500, "y": 500}, {"action": "key", "combo": "ctrl+c"}]}),
         ("click", {"x": 500, "y": 500}),
         ("double_click", {"x": 500, "y": 500}),
         ("right_click", {"x": 500, "y": 500}),
@@ -412,8 +413,12 @@ def test_every_tool_returns_image_and_metadata_in_dry_run(
     assert dispatched == []
 
     entries = service.audit_logger.read_entries()
-    assert len(entries) == 1
-    assert entries[0].tool == tool_name
+    if tool_name == "batch":
+        assert len(entries) == 1 + len(args["actions"])
+        assert entries[-1].tool == "batch"
+    else:
+        assert len(entries) == 1
+        assert entries[0].tool == tool_name
 
 
 def test_pydantic_extra_forbid_and_schema_validation() -> None:
@@ -1430,3 +1435,106 @@ def test_debug_save_screenshots_and_project_root_path_resolution(
     assert (fake_proj_root / "logs" / "audit.jsonl").is_file()
     # Foreign cwd remained completely untouched
     assert list(foreign_cwd.iterdir()) == []
+
+
+def test_batch_executes_sequence_with_single_screenshot_and_short_circuits(
+    tmp_path: Path,
+) -> None:
+    windows = [
+        WindowRect(1001, 4242, "notepad.exe", "Notes", 0, 0, 900, 1080, z_order=0),
+        WindowRect(2002, 5252, "Antigravity.exe", "Excluded", 900, 0, 1920, 1080, z_order=1),
+    ]
+    mcp_ok, svc_ok, cap_ok, dispatched_ok = _make_test_stack(
+        tmp_path / "ok",
+        dry_run=False,
+        windows=windows,
+        preapprove=("notepad.exe", "full"),
+    )
+    res = asyncio.run(
+        mcp_ok.call_tool(
+            "batch",
+            {
+                "actions": [
+                    {"action": "click", "x": 200, "y": 300},
+                    {"action": "type_text", "text": "hello"},
+                    {"action": "key", "combo": "ctrl+a"},
+                ]
+            },
+        )
+    )
+    assert not res.is_error
+    payload = _parse_text_json(res)
+    assert payload["status"] == "ok"
+    assert payload["action"] == "batch"
+    assert payload["step_count"] == 3
+    assert len(payload["completed_steps"]) == 3
+    # Only one verification screenshot captured at the end of the batch!
+    assert cap_ok.capture_calls == 1
+    images = [item for item in res.content if isinstance(item, ImageContent)]
+    assert len(images) == 1
+    assert len(dispatched_ok) >= 3
+
+    # include_screenshot=False skips capture completely
+    res_no_shot = asyncio.run(
+        mcp_ok.call_tool("click", {"x": 200, "y": 300, "include_screenshot": False})
+    )
+    assert not res_no_shot.is_error
+    assert [item for item in res_no_shot.content if isinstance(item, ImageContent)] == []
+    assert cap_ok.capture_calls == 1
+
+    # Short-circuit on step 1 error: step 2 must NEVER be dispatched
+    mcp_fail, _, cap_fail, dispatched_fail = _make_test_stack(
+        tmp_path / "fail",
+        dry_run=False,
+        windows=windows,
+        preapprove=("notepad.exe", "full"),
+    )
+    err_res = asyncio.run(
+        mcp_fail.call_tool(
+            "batch",
+            {
+                "actions": [
+                    {"action": "click", "x": 200, "y": 300},
+                    {"action": "click", "x": 800, "y": 300},  # hits Antigravity.exe (always_excluded)
+                    {"action": "type_text", "text": "SHOULD_NOT_RUN"},
+                ]
+            },
+        )
+    )
+    assert err_res.is_error
+    err_payload = _parse_text_json(err_res)
+    assert err_payload["status"] == "always_excluded"
+    assert err_payload["failed_step_index"] == 1
+    assert len(err_payload["completed_steps"]) == 1
+    assert err_payload["skipped_steps"] == [
+        {
+            "index": 2,
+            "action": "type_text",
+            "status": "not_executed",
+            "reason": "Not executed: an earlier action in this batch failed.",
+        }
+    ]
+    assert cap_fail.capture_calls == 1
+    # Only step 0 click events should have been dispatched (1 SendInput batch of 3 events)
+    assert len(dispatched_fail) == 1
+    assert len(dispatched_fail[0]) == 3
+
+    # Mid-batch abort returns aborted_by_user immediately
+    res_abort = asyncio.run(
+        mcp_ok.call_tool(
+            "batch",
+            {
+                "actions": [
+                    {"action": "click", "x": 200, "y": 300},
+                    {"action": "wait", "seconds": 0.01},
+                ]
+            },
+        )
+    )
+    assert not res_abort.is_error
+    svc_ok.abort_state.abort(reason="kill_switch", source="hotkey:esc")
+    aborted = asyncio.run(
+        mcp_ok.call_tool("batch", {"actions": [{"action": "click", "x": 200, "y": 300}]})
+    )
+    assert aborted.is_error
+    assert _parse_text_json(aborted)["status"] == "aborted_by_user"
