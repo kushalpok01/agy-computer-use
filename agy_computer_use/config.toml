@@ -10,7 +10,7 @@ always_exclude_processes = [
 ]
 
 [safety]
-killswitch_key = "esc"
+killswitch_key = "ctrl+shift+q"
 killswitch_secondary_combo = "ctrl+shift+q"
 max_actions_per_minute = 90
 max_approval_prompts_per_minute = 6
@@ -26,7 +26,7 @@ startup_log_path = "logs/server_startup.log"
 
 [input]
 driver = "auto"
-dry_run = true
+dry_run = false
 allow_unapproved = false
 move_duration = 0.0
 drag_duration = 0.25

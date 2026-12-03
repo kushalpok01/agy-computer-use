@@ -31,6 +31,18 @@ def _default_venv_python(repo_root: Path) -> Path:
     return repo_root / ".venv" / "bin" / "python"
 
 
+def _find_native_executable(repo_root: Path) -> Path | None:
+    if sys.platform != "win32":
+        return None
+    for candidate in (
+        repo_root / "bin" / "agy-computer-use.exe",
+        repo_root / "native" / "build" / "agy-computer-use.exe",
+    ):
+        if candidate.is_file():
+            return candidate.resolve()
+    return None
+
+
 def _strip_yaml_frontmatter(markdown_text: str) -> str:
     """Remove leading YAML frontmatter block for plugin rules/AGENTS.md."""
     return re.sub(r"\A---\r?\n.*?\r?\n---\r?\n+", "", markdown_text, count=1, flags=re.DOTALL)
@@ -54,6 +66,7 @@ def _update_config_toml_dry_run(config_path: Path, *, live: bool) -> None:
 EAGER_TOOL_NAMES: tuple[str, ...] = (
     "screenshot",
     "batch",
+    "draw_strokes",
     "click",
     "double_click",
     "right_click",
@@ -72,19 +85,23 @@ EAGER_TOOL_NAMES: tuple[str, ...] = (
 
 def _build_mcp_config(
     *,
-    python_path: Path,
+    command_path: Path,
+    use_native: bool,
     repo_root: Path,
     config_path: Path,
     live: bool,
 ) -> dict[str, Any]:
-    args = ["-m", "agy_computer_use.server"]
-    if not live:
-        args.append("--dry-run")
+    if use_native:
+        args: list[str] = [] if live else ["--dry-run"]
+    else:
+        args = ["-m", "agy_computer_use.server"]
+        if not live:
+            args.append("--dry-run")
 
     return {
         "mcpServers": {
             "agy-computer-use": {
-                "command": str(python_path),
+                "command": str(command_path),
                 "args": args,
                 "cwd": str(repo_root),
                 "env": {
@@ -121,16 +138,25 @@ def configure_device(
     python_path: Path | None = None,
     use_plugin: bool = False,
     live: bool = False,
+    use_python: bool = False,
     home_dir: Path | None = None,
 ) -> dict[str, str]:
     """Write portable MCP and rules configuration for the current machine."""
     root = repo_root.resolve()
-    py_exe = python_path.resolve() if python_path is not None else _default_venv_python(root)
-    if not py_exe.is_file():
-        raise FileNotFoundError(
-            f"Virtual environment Python not found at {py_exe}. "
-            "Create it first with: uv venv .venv && uv pip install --python <venv-python> -e \".[dev]\""
-        )
+    native_exe = None if (use_python or python_path is not None) else _find_native_executable(root)
+    if native_exe is not None:
+        command_path = native_exe
+        using_native = True
+    else:
+        py_exe = python_path.resolve() if python_path is not None else _default_venv_python(root)
+        if not py_exe.is_file():
+            raise FileNotFoundError(
+                f"Neither native binary (bin/agy-computer-use.exe) nor virtual environment Python "
+                f"found at {py_exe}. Build native binary with scripts/build_native.ps1 or create "
+                "venv with: uv venv .venv && uv pip install --python <venv-python> -e \".[dev]\""
+            )
+        command_path = py_exe
+        using_native = False
 
     config_path = root / "agy_computer_use" / "config.toml"
     if not config_path.is_file():
@@ -142,7 +168,8 @@ def configure_device(
 
     _update_config_toml_dry_run(config_path, live=live)
     mcp_payload = _build_mcp_config(
-        python_path=py_exe,
+        command_path=command_path,
+        use_native=using_native,
         repo_root=root,
         config_path=config_path,
         live=live,
@@ -177,6 +204,8 @@ def configure_device(
 
         return {
             "mode": "plugin",
+            "runtime": "native" if using_native else "python",
+            "command": str(command_path),
             "live": str(live).lower(),
             "plugin_dir": str(plugin_dir),
             "mcp_config": str(mcp_path),
@@ -197,6 +226,8 @@ def configure_device(
 
     return {
         "mode": "workspace",
+        "runtime": "native" if using_native else "python",
+        "command": str(command_path),
         "live": str(live).lower(),
         "mcp_config": str(workspace_mcp),
         "rules": str(workspace_rule),
@@ -219,6 +250,11 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         default=None,
         help="Optional explicit path to the project venv Python executable.",
+    )
+    parser.add_argument(
+        "--use-python",
+        action="store_true",
+        help="Use the Python MCP server (.venv) instead of the native bin/agy-computer-use.exe binary.",
     )
     parser.add_argument(
         "--plugin",
@@ -249,6 +285,7 @@ def main(argv: list[str] | None = None) -> int:
         python_path=args.python,
         use_plugin=args.plugin,
         live=bool(args.live),
+        use_python=bool(args.use_python),
         home_dir=args.home,
     )
     print(json.dumps(result, indent=2))

@@ -27,3 +27,6 @@ Follow these rules whenever `agy-computer-use` tools are available:
    - Coordinates are on the normalized **`0-1000`** grid with origin at the **top-left `(0, 0)`** (bottom-right is `(1000, 1000)`). Use `zoom` when reading small text or dense UI controls.
 9. **Honor User Abort & App Denials Immediately**:
    - If any tool returns `aborted_by_user`, `denied`, `always_excluded`, `policy_blocked`, or a `view_only` / `click_only` restriction, stop immediately. Do not retry, re-prompt, attempt to reset the kill switch, or look for workarounds.
+10. **Realistic Drawing in MS Paint / Canvas (`draw_strokes`)**:
+   - Never draw complex pictures with dozens of separate `drag` calls; use `draw_strokes` (up to 500 strokes per call) with `smooth: true` (Catmull-Rom splines) for organic curves, `smooth: false` for crisp geometry, `closed: true` for loops/shapes, `pre_clicks` to switch palette swatches/brushes/sizes mid-call, and single-point `[[x, y]]` strokes for bucket fills or specular highlights.
+   - Inspect MS Paint once (`screenshot`, plus `zoom` on the toolbar/palette if needed) to locate exact canvas bounds and swatch/brush coordinates, then paint in 3–4 layered passes: (1) background sky/ground wash, (2) major forms/silhouettes, (3) mid-tone textured shading & brushwork, (4) fine details & highlights.

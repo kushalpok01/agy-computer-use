@@ -6,6 +6,22 @@ This guide covers reproducible installation, configuration, workspace MCP/rules 
 
 ## 1. Reproducible Windows 11 Setup from Scratch
 
+### Native C++20 Binary (Recommended — Zero Python Runtime)
+
+1. **Build the standalone native binary**:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File d:\t\scripts\build_native.ps1
+   ```
+   This builds `d:\t\bin\agy-computer-use.exe` (CMake + Ninja Release) and runs the native C++ unit test suite (`d:\t\native\build\test_native.exe`).
+
+2. **Measured Native Latency**:
+   - Cold start (`spawn` + `initialize` + `list_tools` returning all **16** tools including `draw_strokes`): **~53–58 ms**
+   - `list_apps`: **~2.6–2.9 ms**
+   - `draw_strokes` (3 strokes, ~394 interpolated Catmull-Rom/polyline points, 2 `pre_clicks`, dry-run): **<5 ms** round-trip
+   - Live `BitBlt` `screenshot` / `zoom` capture benchmarks run on the interactive `Default` desktop (e.g., via `d:\t\.venv\Scripts\python.exe -m pytest -v -s d:\t\tests\test_native_mcp_e2e.py` from a normal Windows terminal).
+
+### Optional Python Virtual Environment (Tests & `--use-python` Fallback)
+
 1. **Prerequisites**:
    - Windows 11 with Python `>= 3.11` (verified on Python `3.13.9`)
    - [`uv`](https://docs.astral.sh/uv/) installed on `PATH`
@@ -17,10 +33,10 @@ This guide covers reproducible installation, configuration, workspace MCP/rules 
    ```
    *(Fallback if `--python 3.13` is unavailable on your machine: `uv venv d:\t\.venv`.)*
 
-3. **Verify package imports and test suite**:
+3. **Verify native & Python test suites**:
    ```powershell
-   d:\t\.venv\Scripts\python.exe -c "import mcp, mss, PIL, pydantic, pytest, pyautogui, pynput, psutil, win32gui"
-   d:\t\.venv\Scripts\python.exe -m pytest -v d:\t\tests
+   d:\t\native\build\test_native.exe
+   d:\t\.venv\Scripts\python.exe -m pytest -v d:\t\tests\test_setup_device.py d:\t\tests\test_native_mcp_e2e.py
    ```
 
 ---
@@ -47,7 +63,7 @@ This guide covers reproducible installation, configuration, workspace MCP/rules 
 
 | Field | Default | Purpose |
 |---|---|---|
-| `killswitch_key` | `"esc"` | Primary global hotkey that trips the emergency abort latch and releases held inputs. |
+| `killswitch_key` | `"ctrl+shift+q"` | Primary global hotkey that trips the emergency abort latch and releases held inputs (changed from `"esc"` to prevent accidental trips in desktop apps). |
 | `killswitch_secondary_combo` | `"ctrl+shift+q"` | Secondary global hotkey combo that also trips the emergency abort latch. |
 | `max_actions_per_minute` | `30` | Sliding 60-second rate limit across acting tools. |
 | `max_approval_prompts_per_minute` | `6` | Sliding 60-second limit on native confirmation dialogs to prevent prompt flooding. |
@@ -83,15 +99,12 @@ This guide covers reproducible installation, configuration, workspace MCP/rules 
 
 Per Antigravity docs (`https://antigravity.google/docs/mcp.md` and `https://antigravity.google/docs/rules.md`), workspace-scoped configuration lives in `<workspace>/.agents/mcp_config.json` and `<workspace>/.agents/rules/*.md`. Keeping registration inside `d:\t\.agents\` keeps the server scoped to this workspace and leaves your global `~/.gemini/` configuration untouched.
 
-### `.agents/mcp_config.json`
+### MCP Registration (`mcp_config.json`)
 
-Two server entries are registered:
-- `agy-computer-use` (enabled, safe default): runs `d:\t\.venv\Scripts\python.exe -m agy_computer_use.server --dry-run` with `cwd: "d:\\t"` and `AGY_CU_CONFIG: "d:\\t\\agy_computer_use\\config.toml"`.
-- `agy-computer-use-live` (`"disabled": true`): runs without `--dry-run` for deliberate opt-in to live input.
+Use `scripts/setup_device.py` to generate either a workspace config (`.agents/mcp_config.json`) or a global plugin (`~/.gemini/config/plugins/agy-computer-use/`). By default it prefers the standalone native binary `bin\agy-computer-use.exe` (args `[]` for `--live`, `["--dry-run"]` for dry-run) with zero `.venv` requirement; pass `--use-python` to opt back into `.venv\Scripts\python.exe -m agy_computer_use.server`.
 
 **Tool loading configuration**:
-- `"tools": { "screenshot": { "eager": true } }` keeps `screenshot` immediately available at session start.
-- The other 13 tools omit `"eager"` (so they remain lazy-loaded by default) and deliberately do **NOT** set `"background": "always"`. Per `https://antigravity.google/docs/mcp.md`, `"background": "always"` forces tools to run asynchronously as background tasks, which would break sequential GUI observe-act-verify loops.
+- All **16** tools (`screenshot`, `batch`, `draw_strokes`, `click`, `double_click`, `right_click`, `mouse_move`, `drag`, `scroll`, `type_text`, `key`, `wait`, `cursor_position`, `zoom`, `list_apps`, `request_app_access`) are registered with `{"eager": true}` and deliberately do **NOT** set `"background": "always"`. Per `https://antigravity.google/docs/mcp.md`, `"background": "always"` forces tools to run asynchronously as background tasks, which would break sequential GUI observe-act-verify loops.
 
 ### Rules Placement & Frontmatter (`trigger: always_on`)
 
@@ -134,7 +147,7 @@ Per `https://antigravity.google/docs/rules.md`, files under `rules/*.md` **must*
 
 ## 6. Recovering After a Kill-Switch Abort
 
-Pressing `Esc` or `Ctrl+Shift+Q` immediately trips `AbortState`, releases held Win32 modifier keys and mouse buttons, restores any windows hidden in `"hide"` mode, releases the single-instance session lock, and causes every tool to return `aborted_by_user`.
+Pressing `Ctrl+Shift+Q` (or the configured `safety.killswitch_key`) immediately trips `AbortState`, releases held Win32 modifier keys and mouse buttons, restores any windows hidden in `"hide"` mode, releases the single-instance session lock, and causes every tool to return `aborted_by_user`.
 
 The MCP server exposes **no reset tool** to the model. To re-enable computer use after an abort:
 - **Recommended**: Restart the `agy-computer-use` MCP server process (which also clears in-memory session approvals), **or**

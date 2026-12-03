@@ -31,7 +31,7 @@ from agy_computer_use.approvals import (
     select_excluded_ancestor_entries,
 )
 from agy_computer_use.capture import WindowRect, get_current_desktop_name
-from agy_computer_use.config import load_config
+from agy_computer_use.config import AppConfig, load_config
 from agy_computer_use.killswitch import AbortState
 
 
@@ -662,8 +662,10 @@ def test_prompt_dialog_throttling_with_fake_clock() -> None:
 
 
 def test_config_phase4_safety_defaults() -> None:
+    default_cfg = AppConfig()
+    assert default_cfg.input.dry_run is True
+    assert default_cfg.input.allow_unapproved is False
     cfg = load_config()
     assert cfg.safety.max_approval_prompts_per_minute == 6
     assert cfg.safety.startup_log_path == "logs/server_startup.log"
-    assert cfg.input.dry_run is True
     assert cfg.input.allow_unapproved is False

@@ -23,3 +23,6 @@ htmlcov/
 logs/
 tests/artifacts/
 *.lock
+
+# Per-device generated workspace MCP config (created by scripts/setup_device.py)
+.agents/mcp_config.json

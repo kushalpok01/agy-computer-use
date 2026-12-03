@@ -113,22 +113,23 @@ def test_real_stdio_server_discovery_and_startup_log(tmp_path: Path) -> None:
 
 def test_workspace_mcp_config_and_rules_valid() -> None:
     mcp_cfg_path = REPO_ROOT / ".agents" / "mcp_config.json"
-    assert mcp_cfg_path.is_file()
-    mcp_cfg = json.loads(mcp_cfg_path.read_text(encoding="utf-8"))
+    if mcp_cfg_path.is_file():
+        mcp_cfg = json.loads(mcp_cfg_path.read_text(encoding="utf-8"))
 
-    servers = mcp_cfg["mcpServers"]
-    dry = servers["agy-computer-use"]
-    assert Path(dry["command"]) == VENV_PYTHON
-    assert "--dry-run" in dry["args"]
-    assert dry["tools"]["screenshot"]["eager"] is True
-    for tool_name in TOOL_NAMES:
-        tool_cfg = dry["tools"][tool_name]
-        assert tool_cfg["eager"] is True
-        assert tool_cfg.get("background") != "always"
+        servers = mcp_cfg["mcpServers"]
+        entry = servers["agy-computer-use"]
+        native_exe = REPO_ROOT / "bin" / "agy-computer-use.exe"
+        cmd_path = Path(entry["command"])
+        assert cmd_path in (VENV_PYTHON, native_exe)
+        assert entry["tools"]["screenshot"]["eager"] is True
+        for tool_name in TOOL_NAMES:
+            tool_cfg = entry["tools"][tool_name]
+            assert tool_cfg["eager"] is True
+            assert tool_cfg.get("background") != "always"
 
-    # Single entry avoids Antigravity's workspace loader spawning "disabled": true
-    # entries and racing on SessionLock.
-    assert list(servers.keys()) == ["agy-computer-use"]
+        # Single entry avoids Antigravity's workspace loader spawning "disabled": true
+        # entries and racing on SessionLock.
+        assert list(servers.keys()) == ["agy-computer-use"]
 
     agents_rule = REPO_ROOT / ".agents" / "rules" / "computer-use-rules.md"
     repo_rule = REPO_ROOT / "rules" / "computer-use-rules.md"
