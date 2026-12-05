@@ -39,6 +39,8 @@ struct ToolResult {
     JsonValue to_mcp_result() const;
 };
 
+using LaunchFn = std::function<bool(const std::string& target, const std::string& args, std::string& error_out)>;
+
 struct ServiceDependencies {
     std::unique_ptr<IScreenCapture> capture;
     std::unique_ptr<IInputDriver> driver;
@@ -47,7 +49,10 @@ struct ServiceDependencies {
     std::unique_ptr<SessionLock> session_lock;
     std::unique_ptr<AuditLogger> audit_logger;
     std::function<std::vector<WindowRect>()> windows_provider;
+    std::function<std::vector<WindowRect>(bool)> app_windows_provider;
     std::function<uint64_t()> foreground_hwnd_provider;
+    std::function<bool(uint64_t)> foreground_restore_fn;
+    LaunchFn launch_fn;
     std::optional<CoordinateMapper> active_mapper;
     bool enforce_lock = true;
     bool release_hardware_inputs = false;
@@ -76,6 +81,7 @@ public:
     std::string tool_description(std::string_view summary) const;
 
     std::vector<WindowRect> get_windows() const;
+    std::vector<WindowRect> get_app_windows(bool include_minimized = true) const;
     JsonValue list_tools_payload() const;
     ToolResult call_tool(std::string_view name, const JsonValue& raw_args);
 
@@ -102,6 +108,7 @@ public:
     ToolResult tool_zoom(const JsonValue& args);
     ToolResult tool_list_apps(const JsonValue& args);
     ToolResult tool_request_app_access(const JsonValue& args);
+    ToolResult tool_launch_app(const JsonValue& args);
 
 private:
     CoordinateMapper ensure_mapper();
@@ -191,7 +198,10 @@ private:
     std::unique_ptr<SessionLock> session_lock_;
     std::unique_ptr<AuditLogger> audit_logger_;
     std::function<std::vector<WindowRect>()> windows_provider_;
+    std::function<std::vector<WindowRect>(bool)> app_windows_provider_;
     std::function<uint64_t()> foreground_hwnd_provider_;
+    std::function<bool(uint64_t)> foreground_restore_fn_;
+    LaunchFn launch_fn_;
     bool enforce_lock_ = true;
 
     std::optional<CoordinateMapper> active_mapper_;

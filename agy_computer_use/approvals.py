@@ -193,7 +193,7 @@ _SYSTEM_SETTINGS_APPS: frozenset[str] = frozenset(
 )
 
 _CATEGORY_POLICY: tuple[tuple[frozenset[str], AppCategory, ApprovalTier, bool], ...] = (
-    (_BROWSER_APPS, "browser", "view_only", False),
+    (_BROWSER_APPS, "browser", "full", True),
     (_FINANCE_APPS, "finance", "view_only", False),
     (_TERMINAL_APPS, "terminal", "click_only", True),
     (_IDE_APPS, "ide", "click_only", True),
@@ -217,6 +217,11 @@ _ACTION_REQUIRED_TIERS: dict[str, GrantedTier] = {
 }
 
 _CATEGORY_WARNINGS: dict[AppCategory, str] = {
+    "browser": (
+        "HIGH-RISK WARNING (Browser): Granting interactive access allows the agent to "
+        "click links, navigate pages, and interact with logged-in browser sessions. "
+        "Do not approve on banking, password manager, or sensitive account tabs."
+    ),
     "terminal": (
         "HIGH-RISK WARNING (Terminal): Granting access allows the agent to interact "
         "with a command shell where arbitrary commands could be triggered. "

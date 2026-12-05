@@ -112,10 +112,10 @@ def test_classify_app_all_categories() -> None:
     assert classify_app("Code.exe") == ("ide", "click_only", True)
     assert classify_app("cursor.exe") == ("ide", "click_only", True)
 
-    # Browsers & finance: capped at view_only, no extra warning
-    assert classify_app("chrome.exe") == ("browser", "view_only", False)
-    assert classify_app("msedge.exe") == ("browser", "view_only", False)
-    assert classify_app("firefox.exe") == ("browser", "view_only", False)
+    # Browsers allow full tier with high-risk warning; finance remains capped at view_only
+    assert classify_app("chrome.exe") == ("browser", "full", True)
+    assert classify_app("msedge.exe") == ("browser", "full", True)
+    assert classify_app("firefox.exe") == ("browser", "full", True)
     assert classify_app("thinkorswim.exe") == ("finance", "view_only", False)
     assert classify_app("Ledger Live.exe") == ("finance", "view_only", False)
 
@@ -244,11 +244,11 @@ def test_approval_manager_policy_prompts_and_session_lifecycle() -> None:
     assert d_host.prompted is False
     assert prompts == []
 
-    # Policy blocked over-cap rejects before prompting
-    d_browser = mgr.request_app_access("chrome.exe", "click_only")
-    assert d_browser.allowed is False
-    assert d_browser.status == "policy_blocked"
-    assert d_browser.prompted is False
+    # Policy blocked over-cap rejects before prompting (finance capped at view_only)
+    d_finance = mgr.request_app_access("thinkorswim.exe", "click_only")
+    assert d_finance.allowed is False
+    assert d_finance.status == "policy_blocked"
+    assert d_finance.prompted is False
 
     d_term_type = mgr.check_or_prompt_action("WindowsTerminal.exe", "type_text", pid=5555)
     assert d_term_type.allowed is False

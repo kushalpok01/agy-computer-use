@@ -1,6 +1,7 @@
 #include "server.hpp"
 
 #include <windows.h>
+#include <shellapi.h>
 
 #include <algorithm>
 #include <cmath>
@@ -263,6 +264,81 @@ std::string get_env_utf8(const char* name) {
     return out;
 }
 
+std::wstring utf8_to_wide_local(std::string_view utf8) {
+    if (utf8.empty()) {
+        return {};
+    }
+    int needed = MultiByteToWideChar(
+        CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    if (needed <= 0) {
+        return {};
+    }
+    std::wstring out(static_cast<size_t>(needed), L'\0');
+    MultiByteToWideChar(
+        CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), out.data(), needed);
+    return out;
+}
+
+std::string ascii_lower_local(std::string_view sv) {
+    std::string out;
+    out.reserve(sv.size());
+    for (unsigned char c : sv) {
+        out.push_back(static_cast<char>(std::tolower(c)));
+    }
+    return out;
+}
+
+std::string extract_basename_key(std::string_view target) {
+    std::string s = trim_copy(target);
+    if (s.size() >= 2 && s.front() == '"' && s.back() == '"') {
+        s = trim_copy(std::string_view(s).substr(1, s.size() - 2));
+    }
+    size_t sep = s.find_last_of("\\/");
+    if (sep != std::string::npos) {
+        s = s.substr(sep + 1);
+    }
+    return normalize_app_key(s);
+}
+
+bool launch_via_shell_execute(
+    const std::string& target,
+    const std::string& args,
+    std::string& error_out) {
+    const std::string desktop = ascii_lower_local(get_current_desktop_name());
+    if (desktop != "default") {
+        error_out = "Cannot launch GUI application on non-interactive desktop '" + desktop +
+                    "' (expected 'Default').";
+        return false;
+    }
+
+    const std::wstring wtarget = utf8_to_wide_local(target);
+    const std::wstring wargs = utf8_to_wide_local(args);
+    if (wtarget.empty()) {
+        error_out = "Empty launch target";
+        return false;
+    }
+
+    SHELLEXECUTEINFOW sei{};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_NOCLOSEPROCESS;
+    sei.lpVerb = L"open";
+    sei.lpFile = wtarget.c_str();
+    sei.lpParameters = wargs.empty() ? nullptr : wargs.c_str();
+    sei.nShow = SW_SHOWNORMAL;
+
+    if (!ShellExecuteExW(&sei)) {
+        const DWORD err = GetLastError();
+        error_out = "ShellExecuteExW failed for '" + target + "' (Win32 error " +
+                    std::to_string(err) + ").";
+        return false;
+    }
+    if (sei.hProcess != nullptr) {
+        CloseHandle(sei.hProcess);
+    }
+    AllowSetForegroundWindow(ASFW_ANY);
+    return true;
+}
+
 }  // namespace
 
 JsonValue ToolResult::to_mcp_result() const {
@@ -347,10 +423,34 @@ ComputerUseService::ComputerUseService(AppConfig config, ServiceDependencies dep
             resolve_project_path(config_, config_.safety.audit_log_path));
     }
 
+    const bool has_custom_windows_provider = static_cast<bool>(deps.windows_provider);
     if (deps.windows_provider) {
         windows_provider_ = std::move(deps.windows_provider);
     } else {
         windows_provider_ = []() { return list_visible_windows(); };
+    }
+
+    if (deps.app_windows_provider) {
+        app_windows_provider_ = std::move(deps.app_windows_provider);
+    } else if (has_custom_windows_provider) {
+        app_windows_provider_ = [this](bool include_minimized) {
+            auto all = windows_provider_();
+            if (include_minimized) {
+                return all;
+            }
+            std::vector<WindowRect> visible;
+            visible.reserve(all.size());
+            for (auto& w : all) {
+                if (!w.minimized) {
+                    visible.push_back(std::move(w));
+                }
+            }
+            return visible;
+        };
+    } else {
+        app_windows_provider_ = [](bool include_minimized) {
+            return list_app_windows(include_minimized);
+        };
     }
 
     if (deps.foreground_hwnd_provider) {
@@ -359,6 +459,20 @@ ComputerUseService::ComputerUseService(AppConfig config, ServiceDependencies dep
         foreground_hwnd_provider_ = []() -> uint64_t {
             return reinterpret_cast<uint64_t>(GetForegroundWindow());
         };
+    }
+
+    if (deps.foreground_restore_fn) {
+        foreground_restore_fn_ = std::move(deps.foreground_restore_fn);
+    } else {
+        foreground_restore_fn_ = [](uint64_t hwnd) {
+            return bring_window_to_foreground(hwnd);
+        };
+    }
+
+    if (deps.launch_fn) {
+        launch_fn_ = std::move(deps.launch_fn);
+    } else {
+        launch_fn_ = launch_via_shell_execute;
     }
 
     abort_state_.register_release_callback([this]() {
@@ -392,6 +506,10 @@ std::string ComputerUseService::tool_description(std::string_view summary) const
 
 std::vector<WindowRect> ComputerUseService::get_windows() const {
     return windows_provider_();
+}
+
+std::vector<WindowRect> ComputerUseService::get_app_windows(bool include_minimized) const {
+    return app_windows_provider_(include_minimized);
 }
 
 CoordinateMapper ComputerUseService::ensure_mapper() {
@@ -1114,7 +1232,7 @@ ToolResult ComputerUseService::tool_list_apps(const JsonValue& args) {
     if (abort_state_.is_aborted()) return aborted_response("list_apps", args);
     if (auto lock_err = ensure_session_lock("list_apps", args)) return *lock_err;
 
-    auto windows = get_windows();
+    auto windows = get_app_windows(true);
     JsonValue payload = JsonValue::make_object();
     payload.set("status", "ok");
     payload.set("apps", approval_manager_->list_apps_summary(windows));
@@ -1139,9 +1257,27 @@ ToolResult ComputerUseService::tool_request_app_access(const JsonValue& args) {
     if (abort_state_.is_aborted()) return aborted_response("request_app_access", args);
     if (auto lock_err = ensure_session_lock("request_app_access", args)) return *lock_err;
 
-    auto windows = get_windows();
+    auto windows = get_app_windows(true);
     ApprovalDecision decision = approval_manager_->request_access(
         av->as_string(), tv->as_string(), windows);
+
+    bool restored = false;
+    if (decision.allowed && !config_.input.dry_run) {
+        const WindowRect* target_win = nullptr;
+        for (const auto& w : windows) {
+            if (normalize_app_key(w.process_name) == decision.app_key) {
+                if (!target_win || (target_win->minimized && !w.minimized)) {
+                    target_win = &w;
+                }
+            }
+        }
+        if (target_win != nullptr && target_win->hwnd != 0 && foreground_restore_fn_) {
+            restored = foreground_restore_fn_(target_win->hwnd);
+            if (restored) {
+                abort_state_.wait_abortable(0.15);
+            }
+        }
+    }
 
     JsonValue payload = JsonValue::make_object();
     payload.set("status", decision.status);
@@ -1151,8 +1287,18 @@ ToolResult ComputerUseService::tool_request_app_access(const JsonValue& args) {
     payload.set("tier", decision.current_tier);
     payload.set("requested_tier", decision.required_tier);
     payload.set("category", decision.category);
+    payload.set("restored_to_foreground", restored);
     if (!decision.reason.empty()) {
         payload.set("reason", decision.reason);
+    }
+    if (decision.allowed) {
+        return attach_fresh_screenshot(
+            std::move(payload),
+            "request_app_access",
+            decision.app_name,
+            args,
+            false,
+            false);
     }
     return finalize_tool(
         "request_app_access",
@@ -1160,7 +1306,316 @@ ToolResult ComputerUseService::tool_request_app_access(const JsonValue& args) {
         args,
         std::move(payload),
         std::nullopt,
-        !decision.allowed);
+        true);
+}
+
+ToolResult ComputerUseService::tool_launch_app(const JsonValue& args) {
+    std::string err;
+    static const std::unordered_set<std::string_view> kKeys = {
+        "target", "args", "wait_seconds", "include_screenshot"};
+    if (!check_allowed_keys(args, kKeys, err)) {
+        return validation_error("launch_app", args, err);
+    }
+
+    const JsonValue* tv = args.find("target");
+    if (!tv || !tv->is_string() || trim_copy(tv->as_string()).empty()) {
+        return validation_error("launch_app", args, "Field 'target' must be a non-empty string");
+    }
+    const std::string target = trim_copy(tv->as_string());
+
+    std::string launch_args;
+    if (const JsonValue* av = args.find("args")) {
+        if (!av->is_string()) {
+            return validation_error("launch_app", args, "Field 'args' must be a string");
+        }
+        launch_args = av->as_string();
+    }
+
+    double wait_seconds = 2.5;
+    if (const JsonValue* wv = args.find("wait_seconds")) {
+        if (!is_finite_number(*wv) || wv->as_double() < 0.0) {
+            return validation_error("launch_app", args, "Field 'wait_seconds' must be a non-negative finite number");
+        }
+        wait_seconds = std::clamp(wv->as_double(), 0.0, MAX_WAIT_SECONDS);
+    }
+
+    bool include_screenshot = true;
+    if (!extract_optional_bool(args, "include_screenshot", true, include_screenshot, err)) {
+        return validation_error("launch_app", args, err);
+    }
+
+    if (abort_state_.is_aborted()) return aborted_response("launch_app", args);
+    if (auto lock_err = ensure_session_lock("launch_app", args)) return *lock_err;
+
+    // Validate URI schemes if target looks like a URI (contains "://") or dangerous scheme prefix.
+    const std::string lower_target = ascii_lower_local(target);
+    const size_t scheme_pos = lower_target.find("://");
+    bool is_url = false;
+    if (scheme_pos != std::string::npos) {
+        const std::string scheme = lower_target.substr(0, scheme_pos);
+        if (scheme != "http" && scheme != "https") {
+            return validation_error(
+                "launch_app",
+                args,
+                "Unsupported URI scheme '" + scheme + "://'. Only http:// and https:// URLs are allowed.");
+        }
+        is_url = true;
+    } else if (lower_target.rfind("javascript:", 0) == 0 ||
+               lower_target.rfind("vbscript:", 0) == 0 ||
+               lower_target.rfind("ms-msdt:", 0) == 0 ||
+               lower_target.rfind("file:", 0) == 0) {
+        return validation_error(
+            "launch_app",
+            args,
+            "Unsafe URI scheme in 'target'. Only http://, https://, or desktop app names/paths are allowed.");
+    }
+
+    const std::string target_key = is_url ? std::string{} : extract_basename_key(target);
+    if (!is_url) {
+        const AppClassification cls = classify_app(
+            target_key, config_.capture.always_exclude_processes);
+        if (cls.category == "always_excluded") {
+            JsonValue payload = JsonValue::make_object();
+            payload.set("status", "always_excluded");
+            payload.set("action", "launch_app");
+            payload.set("target", target);
+            payload.set("error", "Application '" + target + "' is always excluded from automation.");
+            return finalize_tool("launch_app", target, args, std::move(payload), std::nullopt, true);
+        }
+        if (cls.category == "finance") {
+            JsonValue payload = JsonValue::make_object();
+            payload.set("status", "policy_blocked");
+            payload.set("action", "launch_app");
+            payload.set("target", target);
+            payload.set("error", "Launching finance application '" + target + "' is blocked by policy.");
+            return finalize_tool("launch_app", target, args, std::move(payload), std::nullopt, true);
+        }
+    }
+
+    // Case A: Non-URL app name with no args that is already open (visible or minimized) -> restore & focus.
+    if (!is_url && launch_args.empty()) {
+        auto all_windows = get_app_windows(true);
+        const WindowRect* existing = nullptr;
+        for (const auto& w : all_windows) {
+            if (normalize_app_key(w.process_name) == target_key) {
+                if (!existing || (existing->minimized && !w.minimized)) {
+                    existing = &w;
+                }
+            }
+        }
+        if (existing != nullptr) {
+            if (config_.input.dry_run) {
+                JsonValue payload = JsonValue::make_object();
+                payload.set("status", "dry_run");
+                payload.set("action", "launch_app");
+                payload.set("target", target);
+                payload.set("launched", false);
+                payload.set("restored_existing", true);
+                payload.set("app", existing->process_name);
+                if (include_screenshot) {
+                    return attach_fresh_screenshot(std::move(payload), "launch_app", existing->process_name, args, false, false);
+                }
+                return finalize_tool("launch_app", existing->process_name, args, std::move(payload), std::nullopt, false);
+            }
+
+            const AppClassification cls = classify_app(
+                existing->process_name, config_.capture.always_exclude_processes, existing->pid);
+            const std::string cur_tier = approval_manager_->get_tier(existing->process_name);
+            if (!config_.input.allow_unapproved && tier_rank(cur_tier) < tier_rank("click_only")) {
+                ApprovalDecision dec = approval_manager_->request_access(
+                    existing->process_name, cls.max_tier, all_windows);
+                if (!dec.allowed) {
+                    return approval_error_result("launch_app", args, &dec, dec.reason);
+                }
+            }
+
+            bool restored = foreground_restore_fn_ ? foreground_restore_fn_(existing->hwnd) : false;
+            if (restored && abort_state_.wait_abortable(0.2)) {
+                return aborted_response("launch_app", args, existing->process_name);
+            }
+
+            JsonValue payload = JsonValue::make_object();
+            payload.set("status", "ok");
+            payload.set("action", "launch_app");
+            payload.set("target", target);
+            payload.set("launched", false);
+            payload.set("restored_existing", true);
+            payload.set("restored_to_foreground", restored);
+            payload.set("opened_app", existing->process_name);
+            payload.set("tier", approval_manager_->get_tier(existing->process_name));
+            payload.set("apps", approval_manager_->list_apps_summary(get_app_windows(true)));
+            if (include_screenshot) {
+                return attach_fresh_screenshot(std::move(payload), "launch_app", existing->process_name, args, false, false);
+            }
+            return finalize_tool("launch_app", existing->process_name, args, std::move(payload), std::nullopt, false);
+        }
+    }
+
+    // Case B: Launch new application or open URL on the interactive Default desktop.
+    if (config_.input.dry_run) {
+        JsonValue payload = JsonValue::make_object();
+        payload.set("status", "dry_run");
+        payload.set("action", "launch_app");
+        payload.set("target", target);
+        payload.set("args", launch_args);
+        payload.set("launched", false);
+        if (include_screenshot) {
+            return attach_fresh_screenshot(std::move(payload), "launch_app", std::nullopt, args, false, false);
+        }
+        return finalize_tool("launch_app", std::nullopt, args, std::move(payload), std::nullopt, false);
+    }
+
+    const bool already_approved_app =
+        !is_url && tier_rank(approval_manager_->get_tier(target_key)) >= tier_rank("click_only");
+    if (!config_.input.allow_unapproved && !already_approved_app) {
+        std::string title = "Computer Use Launch: " + target;
+        std::string body =
+            "Allow agy-computer-use to launch '" + target + "'" +
+            (launch_args.empty() ? "" : (" with arguments '" + launch_args + "'")) +
+            " on your desktop and grant session access to the opened app?\n\n"
+            "SESSION-ONLY NOTICE: Any granted access applies ONLY to this session in memory "
+            "and is never written to disk.\n\n"
+            "Select Yes to launch and allow for this session, or No to deny.";
+        auto prompt_res = approval_manager_->prompt_user_dialog(title, body);
+        if (prompt_res.rate_limited) {
+            JsonValue payload = JsonValue::make_object();
+            payload.set("status", "rate_limited");
+            payload.set("action", "launch_app");
+            payload.set("target", target);
+            payload.set("error", prompt_res.reason);
+            return finalize_tool("launch_app", std::nullopt, args, std::move(payload), std::nullopt, true);
+        }
+        if (!prompt_res.approved) {
+            JsonValue payload = JsonValue::make_object();
+            payload.set("status", "denied");
+            payload.set("action", "launch_app");
+            payload.set("target", target);
+            payload.set("error", "User denied launching '" + target + "'.");
+            return finalize_tool("launch_app", std::nullopt, args, std::move(payload), std::nullopt, true);
+        }
+    }
+
+    auto before_visible = get_app_windows(false);
+    std::unordered_set<uint64_t> before_hwnds;
+    for (const auto& w : before_visible) {
+        before_hwnds.insert(w.hwnd);
+    }
+    const uint64_t before_fg = foreground_hwnd_provider_ ? foreground_hwnd_provider_() : 0;
+
+    std::string launch_err;
+    if (!launch_fn_ || !launch_fn_(target, launch_args, launch_err)) {
+        JsonValue payload = JsonValue::make_object();
+        payload.set("status", "error");
+        payload.set("action", "launch_app");
+        payload.set("target", target);
+        payload.set("error", launch_err.empty() ? "Failed to launch target" : launch_err);
+        return finalize_tool("launch_app", std::nullopt, args, std::move(payload), std::nullopt, true);
+    }
+
+    auto is_candidate_window = [&](const WindowRect& w) -> bool {
+        if (w.minimized || approval_manager_->is_window_always_excluded(w)) {
+            return false;
+        }
+        const std::string key = normalize_app_key(w.process_name);
+        if (key.empty()) {
+            return false;
+        }
+        if (key == "explorer" && (w.title == "Program Manager" || w.title.empty())) {
+            return false;
+        }
+        return true;
+    };
+
+    std::optional<WindowRect> matched;
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                              std::chrono::duration<double>(wait_seconds));
+
+    for (;;) {
+        auto current_visible = get_app_windows(false);
+        const uint64_t cur_fg = foreground_hwnd_provider_ ? foreground_hwnd_provider_() : 0;
+
+        // 1. Prefer a newly appeared visible window.
+        for (const auto& w : current_visible) {
+            if (!is_candidate_window(w)) continue;
+            if (before_hwnds.count(w.hwnd) == 0) {
+                matched = w;
+                break;
+            }
+        }
+        // 2. Next, if non-URL app target, match by process key.
+        if (!matched.has_value() && !is_url) {
+            for (const auto& w : current_visible) {
+                if (!is_candidate_window(w)) continue;
+                if (normalize_app_key(w.process_name) == target_key) {
+                    matched = w;
+                    break;
+                }
+            }
+        }
+        // 3. Next, if foreground window changed (e.g., URL opened a tab in existing browser).
+        if (!matched.has_value() && cur_fg != 0 && cur_fg != before_fg) {
+            for (const auto& w : current_visible) {
+                if (w.hwnd == cur_fg && is_candidate_window(w)) {
+                    matched = w;
+                    break;
+                }
+            }
+        }
+
+        if (matched.has_value() || std::chrono::steady_clock::now() >= deadline) {
+            break;
+        }
+        if (abort_state_.wait_abortable(0.15)) {
+            return aborted_response("launch_app", args);
+        }
+    }
+
+    std::string opened_app;
+    std::string granted_tier = "unapproved";
+    bool restored = false;
+    if (matched.has_value()) {
+        opened_app = matched->process_name;
+        const AppClassification cls = classify_app(
+            matched->process_name, config_.capture.always_exclude_processes, matched->pid);
+        if (cls.category != "always_excluded" && cls.category != "finance") {
+            granted_tier = approval_manager_->grant_session_tier(
+                matched->process_name, "full", matched->pid);
+        }
+        if (foreground_restore_fn_) {
+            restored = foreground_restore_fn_(matched->hwnd);
+        }
+        if (abort_state_.wait_abortable(0.15)) {
+            return aborted_response("launch_app", args, opened_app);
+        }
+    }
+
+    JsonValue payload = JsonValue::make_object();
+    payload.set("status", "ok");
+    payload.set("action", "launch_app");
+    payload.set("target", target);
+    payload.set("args", launch_args);
+    payload.set("launched", true);
+    payload.set("opened_app", opened_app.empty() ? JsonValue(nullptr) : JsonValue(opened_app));
+    payload.set("tier", granted_tier);
+    payload.set("restored_to_foreground", restored);
+    payload.set("apps", approval_manager_->list_apps_summary(get_app_windows(true)));
+    if (include_screenshot) {
+        return attach_fresh_screenshot(
+            std::move(payload),
+            "launch_app",
+            opened_app.empty() ? std::nullopt : std::optional<std::string_view>(opened_app),
+            args,
+            false,
+            false);
+    }
+    return finalize_tool(
+        "launch_app",
+        opened_app.empty() ? std::nullopt : std::optional<std::string_view>(opened_app),
+        args,
+        std::move(payload),
+        std::nullopt,
+        false);
 }
 
 ToolResult ComputerUseService::tool_draw_strokes(const JsonValue& args) {
@@ -1674,6 +2129,7 @@ ToolResult ComputerUseService::call_tool(std::string_view name, const JsonValue&
     if (name == "zoom") return tool_zoom(args);
     if (name == "list_apps") return tool_list_apps(args);
     if (name == "request_app_access") return tool_request_app_access(args);
+    if (name == "launch_app") return tool_launch_app(args);
 
     JsonValue payload = JsonValue::make_object();
     payload.set("status", "unknown_tool");
@@ -1913,8 +2369,20 @@ JsonValue ComputerUseService::list_tools_payload() const {
         tier.set("enum", std::move(te));
         props.set("tier", std::move(tier));
         add_tool("request_app_access",
-                 "Request session-only user approval via native confirmation dialog for an app and tier.",
+                 "Request session-only user approval via native confirmation dialog for an app and tier (restores minimized windows).",
                  make_schema_object(std::move(props), {"app_name", "tier"}));
+    }
+
+    // 17. launch_app
+    {
+        JsonValue props = JsonValue::make_object();
+        props.set("target", schema_type("string"));
+        props.set("args", schema_type("string"));
+        props.set("wait_seconds", schema_type("number"));
+        props.set("include_screenshot", schema_include_screenshot());
+        add_tool("launch_app",
+                 "Launch a desktop app or open an http/https URL directly on the user's interactive desktop (or restore/focus it if already running), with native confirmation and session access.",
+                 make_schema_object(std::move(props), {"target"}));
     }
 
     JsonValue out = JsonValue::make_object();

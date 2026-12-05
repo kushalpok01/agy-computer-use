@@ -80,6 +80,7 @@ EAGER_TOOL_NAMES: tuple[str, ...] = (
     "zoom",
     "list_apps",
     "request_app_access",
+    "launch_app",
 )
 
 

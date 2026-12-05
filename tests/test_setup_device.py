@@ -81,8 +81,9 @@ def test_setup_device_prefers_native_binary_without_venv(tmp_path: Path) -> None
     entry = mcp_cfg["mcpServers"]["agy-computer-use"]
     assert Path(entry["command"]) == native_exe.resolve()
     assert entry["args"] == ["--dry-run"]
-    assert len(entry["tools"]) == 16
+    assert len(entry["tools"]) == 17
     assert "draw_strokes" in entry["tools"]
+    assert "launch_app" in entry["tools"]
     assert all(entry["tools"][t]["eager"] is True for t in mod.EAGER_TOOL_NAMES)
 
     # Live mode with native binary -> args == []
@@ -107,8 +108,9 @@ def test_setup_device_use_python_flag_overrides_native(tmp_path: Path) -> None:
     entry = mcp_cfg["mcpServers"]["agy-computer-use"]
     assert Path(entry["command"]) == py_exe.resolve()
     assert entry["args"] == ["-m", "agy_computer_use.server"]
-    assert len(entry["tools"]) == 16
+    assert len(entry["tools"]) == 17
     assert "draw_strokes" in entry["tools"]
+    assert "launch_app" in entry["tools"]
 
 
 def test_setup_device_workspace_dry_run_python_fallback(tmp_path: Path) -> None:
@@ -129,7 +131,7 @@ def test_setup_device_workspace_dry_run_python_fallback(tmp_path: Path) -> None:
     assert "--dry-run" in entry["args"]
     assert entry["tools"]["screenshot"]["eager"] is True
     assert entry["tools"]["draw_strokes"]["eager"] is True
-    assert len(entry["tools"]) == 16
+    assert len(entry["tools"]) == 17
     assert all(entry["tools"][t]["eager"] is True for t in mod.EAGER_TOOL_NAMES)
 
     toml_text = (repo / "agy_computer_use" / "config.toml").read_text(encoding="utf-8")
@@ -179,7 +181,7 @@ def test_setup_device_global_plugin_install(tmp_path: Path) -> None:
     entry = mcp_cfg["mcpServers"]["agy-computer-use"]
     assert Path(entry["command"]) == native_exe.resolve()
     assert entry["args"] == []
-    assert len(entry["tools"]) == 16
+    assert len(entry["tools"]) == 17
 
     agents_md = (plugin_dir / "rules" / "AGENTS.md").read_text(encoding="utf-8")
     assert not agents_md.startswith("---")

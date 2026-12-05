@@ -251,6 +251,22 @@ void test_approval_manager() {
     CHECK(!fin_dec.allowed);
     CHECK(fin_dec.status == "policy_blocked");
 
+    // Browser app allows full tier with extra warning when user explicitly approves
+    auto br_cls = agy::classify_app("brave.exe");
+    CHECK(br_cls.category == "browser");
+    CHECK(br_cls.max_tier == "full");
+    CHECK(br_cls.needs_extra_warning == true);
+    agy::WindowRect br_min{11, 501, "brave.exe", "YouTube - Brave", 0, 0, 0, 0, 1, true};
+    auto br_dec = mgr.request_access("brave.exe", "full", {br_min});
+    CHECK(br_dec.allowed && br_dec.current_tier == "full");
+
+    // Minimized window is reported in list_apps_summary and ignored by point hit-testing
+    auto summary = mgr.list_apps_summary({br_min});
+    CHECK(summary.is_array() && summary.as_array().size() == 1);
+    CHECK(summary.as_array()[0].at("minimized").as_bool() == true);
+    CHECK(summary.as_array()[0].at("minimized_window_count").as_int() == 1);
+    CHECK(!mgr.resolve_window_at_screen_point(0, 0, {br_min}).has_value());
+
     // Denied app enters session_denied and won't re-prompt
     next_answer = false;
     int before = prompt_calls;
@@ -436,11 +452,11 @@ void test_service_all_16_tools_and_jsonrpc() {
         CHECK(ping_resp.has_value());
         CHECK(ping_resp->at("id").is_string() && ping_resp->at("id").as_string() == "req-99");
 
-        // tools/list returns all 16 tools
+        // tools/list returns all 17 tools (including launch_app)
         auto list_req = agy::parse_json(R"({"jsonrpc":"2.0","id":2,"method":"tools/list"})");
         auto list_resp = svc.handle_jsonrpc_request(list_req);
         CHECK(list_resp.has_value());
-        CHECK(list_resp->at("result").at("tools").as_array().size() == 16);
+        CHECK(list_resp->at("result").at("tools").as_array().size() == 17);
     }
 
     // Call all 16 tools!
@@ -541,6 +557,16 @@ void test_service_all_16_tools_and_jsonrpc() {
     auto r16_bad = call("batch", R"({"actions":[{"action":"key","combo":"not_a_real_key_xyz"}]})");
     CHECK(r16_bad.is_error && r16_bad.payload.at("status").as_string() == "validation_error");
 
+    // 17. launch_app (dry-run + URI safety + excluded app safety)
+    auto r17_dry = call("launch_app", R"({"target":"https://www.youtube.com"})");
+    CHECK(!r17_dry.is_error && r17_dry.payload.at("status").as_string() == "dry_run");
+
+    auto r17_bad_uri = call("launch_app", R"json({"target":"javascript:alert(1)"})json");
+    CHECK(r17_bad_uri.is_error && r17_bad_uri.payload.at("status").as_string() == "validation_error");
+
+    auto r17_excl = call("launch_app", R"({"target":"antigravity.exe"})");
+    CHECK(r17_excl.is_error && r17_excl.payload.at("status").as_string() == "always_excluded");
+
     // Stall detection: freeze capture output so 3 consecutive actions have identical SHA-256
     cap_raw->vary_each_capture = false;
     // First screenshot establishes the static digest
@@ -550,6 +576,68 @@ void test_service_all_16_tools_and_jsonrpc() {
     CHECK(!call("click", R"({"x":100,"y":100})").is_error);  // unchanged = 3
     auto stalled = call("click", R"({"x":100,"y":100})");
     CHECK(stalled.is_error && stalled.payload.at("status").as_string() == "stalled_no_screen_change");
+
+    // Live launch_app test with mocked launch_fn, foreground_restore_fn, and dialog approval
+    {
+        agy::AppConfig live_cfg = cfg;
+        live_cfg.input.dry_run = false;
+        live_cfg.input.allow_unapproved = false;
+
+        std::vector<agy::WindowRect> live_wins = {
+            {200, 600, "explorer.exe", "Program Manager", 0, 0, 1920, 1080, 0, false},
+        };
+        int launch_calls = 0;
+        int restore_calls = 0;
+        bool dialog_allow = false;
+
+        agy::ServiceDependencies ldeps;
+        ldeps.capture = std::make_unique<MockScreenCapture>();
+        ldeps.approval_manager = std::make_unique<agy::ApprovalManager>(
+            std::vector<std::string>{"antigravity.exe"},
+            true,
+            6,
+            [&](const std::string&, const std::string&) { return dialog_allow; },
+            std::vector<std::pair<uint32_t, std::string>>{});
+        ldeps.app_windows_provider = [&](bool) { return live_wins; };
+        ldeps.windows_provider = [&]() { return live_wins; };
+        ldeps.foreground_hwnd_provider = [&]() -> uint64_t {
+            return live_wins.size() > 1 ? live_wins.back().hwnd : 200;
+        };
+        ldeps.foreground_restore_fn = [&](uint64_t) {
+            ++restore_calls;
+            return true;
+        };
+        ldeps.launch_fn = [&](const std::string&, const std::string&, std::string&) {
+            ++launch_calls;
+            live_wins.push_back({301, 700, "brave.exe", "YouTube - Brave", 0, 0, 1920, 1080, 0, false});
+            return true;
+        };
+        ldeps.enforce_lock = false;
+
+        agy::ComputerUseService lsvc(live_cfg, std::move(ldeps));
+
+        // Denied by user dialog -> never invokes launch_fn
+        auto denied = lsvc.call_tool("launch_app", agy::parse_json(R"({"target":"https://www.youtube.com","wait_seconds":0.2})"));
+        CHECK(denied.is_error && denied.payload.at("status").as_string() == "denied");
+        CHECK(launch_calls == 0);
+
+        // Approved by user dialog -> invokes launch_fn, auto-grants full tier to brave.exe, restores foreground
+        dialog_allow = true;
+        auto ok = lsvc.call_tool("launch_app", agy::parse_json(R"({"target":"https://www.youtube.com","wait_seconds":0.2})"));
+        CHECK(!ok.is_error && ok.payload.at("status").as_string() == "ok");
+        CHECK(launch_calls == 1);
+        CHECK(restore_calls >= 1);
+        CHECK(ok.payload.at("opened_app").as_string() == "brave.exe");
+        CHECK(ok.payload.at("tier").as_string() == "full");
+        CHECK(lsvc.approval_manager().get_tier("brave.exe") == "full");
+
+        // Existing minimized app -> restores without spawning a second launch
+        live_wins.push_back({302, 701, "mspaint.exe", "Untitled - Paint", 0, 0, 0, 0, 1, true});
+        int launches_before = launch_calls;
+        auto restored = lsvc.call_tool("launch_app", agy::parse_json(R"({"target":"mspaint","wait_seconds":0.1})"));
+        CHECK(!restored.is_error && restored.payload.at("restored_existing").as_bool() == true);
+        CHECK(launch_calls == launches_before);
+    }
 
     std::filesystem::remove_all(tmp_dir);
 }

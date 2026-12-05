@@ -24,10 +24,11 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 NATIVE_EXE = REPO_ROOT / "bin" / "agy-computer-use.exe"
 
-EXPECTED_16_TOOLS = {
+EXPECTED_17_TOOLS = {
     "screenshot",
     "batch",
     "draw_strokes",
+    "launch_app",
     "click",
     "double_click",
     "right_click",
@@ -211,8 +212,8 @@ def test_native_mcp_live_tools_and_latency_benchmarks(tmp_path: Path) -> None:
                 cold_start_ms = (time.perf_counter() - t0) * 1000.0
 
                 tool_names = {t.name for t in tools_resp.tools}
-                assert tool_names == EXPECTED_16_TOOLS, (
-                    f"Missing={EXPECTED_16_TOOLS - tool_names}, Extra={tool_names - EXPECTED_16_TOOLS}"
+                assert tool_names == EXPECTED_17_TOOLS, (
+                    f"Missing={EXPECTED_17_TOOLS - tool_names}, Extra={tool_names - EXPECTED_17_TOOLS}"
                 )
 
                 # list_apps (works on both Default and sandbox desktops)
@@ -546,5 +547,66 @@ def test_native_mcp_concurrent_session_lock_refused(tmp_path: Path) -> None:
                 assert startup2.is_file()
                 s2 = _parse_startup_log(startup2)
                 assert s2["lock_status"] == "refused"
+
+    asyncio.run(_run())
+
+
+@pytest.mark.skipif(not NATIVE_EXE.is_file(), reason="Native binary bin/agy-computer-use.exe not built")
+def test_native_mcp_launch_app_dry_run_and_safety(tmp_path: Path) -> None:
+    """Verify launch_app dry-run, dangerous URI refusal, and always_excluded refusal over stdio."""
+    cfg_p, _, _, _ = _write_test_config(
+        tmp_path,
+        name="launch_app.toml",
+        dry_run=True,
+        allow_unapproved=False,
+        auto_prompt=False,
+    )
+
+    async def _run() -> None:
+        params = StdioServerParameters(
+            command=str(NATIVE_EXE),
+            args=["--config", str(cfg_p), "--dry-run"],
+            cwd=str(REPO_ROOT),
+        )
+        async with stdio_client(params) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+
+                # Valid https URL in dry-run
+                r_url = await session.call_tool(
+                    "launch_app",
+                    {"target": "https://www.youtube.com", "include_screenshot": False},
+                )
+                assert not _is_error(r_url)
+                p_url, _, _ = _parse_tool_result(r_url)
+                assert p_url["status"] == "dry_run"
+                assert p_url["target"] == "https://www.youtube.com"
+
+                # Valid desktop app in dry-run
+                r_app = await session.call_tool(
+                    "launch_app",
+                    {"target": "msedge", "include_screenshot": False},
+                )
+                assert not _is_error(r_app)
+                p_app, _, _ = _parse_tool_result(r_app)
+                assert p_app["status"] == "dry_run"
+
+                # Dangerous URI scheme refused
+                r_js = await session.call_tool(
+                    "launch_app",
+                    {"target": "javascript:alert(1)", "include_screenshot": False},
+                )
+                assert _is_error(r_js)
+                p_js, _, _ = _parse_tool_result(r_js)
+                assert p_js["status"] == "validation_error"
+
+                # Always-excluded host app refused
+                r_excl = await session.call_tool(
+                    "launch_app",
+                    {"target": "antigravity.exe", "include_screenshot": False},
+                )
+                assert _is_error(r_excl)
+                p_excl, _, _ = _parse_tool_result(r_excl)
+                assert p_excl["status"] == "always_excluded"
 
     asyncio.run(_run())

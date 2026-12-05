@@ -269,6 +269,11 @@ std::string category_warning_text(
     const std::string& category,
     const std::string& display_name,
     std::string_view tier) {
+    if (category == "browser") {
+        return "HIGH-RISK WARNING (Browser): Granting interactive access allows the agent to "
+               "click links, navigate pages, and interact with logged-in browser sessions. "
+               "Do not approve on banking, password manager, or sensitive account tabs.";
+    }
     if (category == "terminal") {
         return "HIGH-RISK WARNING (Terminal): Granting access allows the agent to interact "
                "with a command shell where arbitrary commands could be triggered. "
@@ -303,6 +308,7 @@ std::pair<std::string, std::string> build_prompt_title_and_body(
 
     const bool has_extra_warning =
         cls.needs_extra_warning ||
+        cls.category == "browser" ||
         cls.category == "terminal" ||
         cls.category == "ide" ||
         cls.category == "file_manager" ||
@@ -536,7 +542,7 @@ AppClassification classify_app(
     }
 
     if (browser_apps().count(app_key) > 0) {
-        return {"browser", "view_only", false};
+        return {"browser", "full", true};
     }
     if (finance_apps().count(app_key) > 0) {
         return {"finance", "view_only", false};
@@ -654,7 +660,7 @@ std::optional<WindowRect> ApprovalManager::resolve_window_at_screen_point(
     const std::vector<WindowRect>& windows) const {
     const WindowRect* best = nullptr;
     for (const auto& win : windows) {
-        if (win.right <= win.left || win.bottom <= win.top) {
+        if (win.minimized || win.right <= win.left || win.bottom <= win.top) {
             continue;
         }
         if (win.left <= sx && sx < win.right && win.top <= sy && sy < win.bottom) {
@@ -667,6 +673,72 @@ std::optional<WindowRect> ApprovalManager::resolve_window_at_screen_point(
         return std::nullopt;
     }
     return *best;
+}
+
+std::string ApprovalManager::grant_session_tier(
+    std::string_view app_name,
+    std::string_view tier,
+    uint32_t pid) {
+    const std::string app_key = normalize_app_key(app_name);
+    if (app_key.empty() || !is_granted_tier(tier)) {
+        return "unapproved";
+    }
+    const AppClassification cls = classify_internal(app_name, pid);
+    if (cls.category == "always_excluded" || cls.max_tier == "unapproved") {
+        return "unapproved";
+    }
+
+    std::string effective_tier(tier);
+    if (tier_rank(effective_tier) > tier_rank(cls.max_tier)) {
+        effective_tier = cls.max_tier;
+    }
+
+    std::lock_guard<std::recursive_mutex> lock(state_mutex_);
+    if (session_denied_.count(app_key) > 0) {
+        return get_tier(app_name);
+    }
+    auto it = approvals_.find(app_key);
+    if (it == approvals_.end() || tier_rank(effective_tier) > tier_rank(it->second)) {
+        approvals_[app_key] = effective_tier;
+        return effective_tier;
+    }
+    return it->second;
+}
+
+ApprovalManager::CustomPromptResult ApprovalManager::prompt_user_dialog(
+    const std::string& title,
+    const std::string& body) {
+    std::lock_guard<std::recursive_mutex> prompt_guard(prompt_mutex_);
+    {
+        std::lock_guard<std::recursive_mutex> state_guard(state_mutex_);
+        const auto now = std::chrono::steady_clock::now();
+        const auto cutoff = now - std::chrono::seconds(60);
+        while (!prompt_timestamps_.empty() && prompt_timestamps_.front() <= cutoff) {
+            prompt_timestamps_.pop_front();
+        }
+        if (static_cast<int>(prompt_timestamps_.size()) >= max_prompts_per_minute_) {
+            CustomPromptResult r;
+            r.approved = false;
+            r.rate_limited = true;
+            r.reason = "Approval prompt limit reached (" +
+                       std::to_string(max_prompts_per_minute_) +
+                       " dialogs per minute). Try again later.";
+            return r;
+        }
+        prompt_timestamps_.push_back(now);
+    }
+
+    bool ok = false;
+    try {
+        ok = dialog_fn_ ? dialog_fn_(title, body) : false;
+    } catch (...) {
+        ok = false;
+    }
+    CustomPromptResult r;
+    r.approved = ok;
+    r.rate_limited = false;
+    r.reason = ok ? "User approved." : "User denied.";
+    return r;
 }
 
 ApprovalDecision ApprovalManager::prompt_for_tier(
@@ -991,7 +1063,14 @@ JsonValue ApprovalManager::list_apps_summary(const std::vector<WindowRect>& wind
         JsonValue pids = JsonValue::make_array();
         std::unordered_set<uint32_t> seen_pids;
         JsonValue titles = JsonValue::make_array();
+        int visible_count = 0;
+        int minimized_count = 0;
         for (const auto* w : app_windows) {
+            if (w->minimized) {
+                ++minimized_count;
+            } else {
+                ++visible_count;
+            }
             if (seen_pids.insert(w->pid).second) {
                 pids.as_array().emplace_back(static_cast<int64_t>(w->pid));
             }
@@ -1012,6 +1091,9 @@ JsonValue ApprovalManager::list_apps_summary(const std::vector<WindowRect>& wind
         entry.set("session_denied", denied_keys.count(app_key) > 0);
         entry.set("needs_extra_warning", cls.needs_extra_warning);
         entry.set("window_count", static_cast<int64_t>(app_windows.size()));
+        entry.set("visible_window_count", static_cast<int64_t>(visible_count));
+        entry.set("minimized_window_count", static_cast<int64_t>(minimized_count));
+        entry.set("minimized", visible_count == 0 && minimized_count > 0);
         entry.set("pids", std::move(pids));
         entry.set("untrusted_window_titles", std::move(untrusted));
 

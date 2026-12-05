@@ -65,7 +65,15 @@ public:
         std::optional<std::vector<std::pair<uint32_t, std::string>>> self_ancestors = std::nullopt);
 
     void grant_for_testing(std::string_view app_name, std::string_view tier);
+    std::string grant_session_tier(std::string_view app_name, std::string_view tier, uint32_t pid = 0);
     void revoke_all();
+
+    struct CustomPromptResult {
+        bool approved = false;
+        bool rate_limited = false;
+        std::string reason;
+    };
+    CustomPromptResult prompt_user_dialog(const std::string& title, const std::string& body);
 
     std::string get_tier(std::string_view app_name) const;
     bool is_window_always_excluded(const WindowRect& win) const;

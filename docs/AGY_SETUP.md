@@ -104,7 +104,7 @@ Per Antigravity docs (`https://antigravity.google/docs/mcp.md` and `https://anti
 Use `scripts/setup_device.py` to generate either a workspace config (`.agents/mcp_config.json`) or a global plugin (`~/.gemini/config/plugins/agy-computer-use/`). By default it prefers the standalone native binary `bin\agy-computer-use.exe` (args `[]` for `--live`, `["--dry-run"]` for dry-run) with zero `.venv` requirement; pass `--use-python` to opt back into `.venv\Scripts\python.exe -m agy_computer_use.server`.
 
 **Tool loading configuration**:
-- All **16** tools (`screenshot`, `batch`, `draw_strokes`, `click`, `double_click`, `right_click`, `mouse_move`, `drag`, `scroll`, `type_text`, `key`, `wait`, `cursor_position`, `zoom`, `list_apps`, `request_app_access`) are registered with `{"eager": true}` and deliberately do **NOT** set `"background": "always"`. Per `https://antigravity.google/docs/mcp.md`, `"background": "always"` forces tools to run asynchronously as background tasks, which would break sequential GUI observe-act-verify loops.
+- All **17** tools (`screenshot`, `batch`, `draw_strokes`, `launch_app`, `click`, `double_click`, `right_click`, `mouse_move`, `drag`, `scroll`, `type_text`, `key`, `wait`, `cursor_position`, `zoom`, `list_apps`, `request_app_access`) are registered with `{"eager": true}` and deliberately do **NOT** set `"background": "always"`. Per `https://antigravity.google/docs/mcp.md`, `"background": "always"` forces tools to run asynchronously as background tasks, which would break sequential GUI observe-act-verify loops.
 
 ### Rules Placement & Frontmatter (`trigger: always_on`)
 

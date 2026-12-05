@@ -287,13 +287,19 @@ std::vector<MonitorBounds> enumerate_monitors() {
     return monitors;
 }
 
-BOOL CALLBACK enum_windows_proc(HWND hwnd, LPARAM lparam) {
-    auto* windows = reinterpret_cast<std::vector<WindowRect>*>(lparam);
+struct EnumWindowsContext {
+    std::vector<WindowRect>* windows = nullptr;
+    bool include_minimized = false;
+};
 
-    if (!IsWindowVisible(hwnd)) {
+BOOL CALLBACK enum_windows_proc(HWND hwnd, LPARAM lparam) {
+    auto* ctx = reinterpret_cast<EnumWindowsContext*>(lparam);
+    if (!ctx || !ctx->windows) {
         return TRUE;
     }
-    if (IsIconic(hwnd)) {
+    auto* windows = ctx->windows;
+
+    if (!IsWindowVisible(hwnd)) {
         return TRUE;
     }
 
@@ -303,17 +309,45 @@ BOOL CALLBACK enum_windows_proc(HWND hwnd, LPARAM lparam) {
         return TRUE;
     }
 
-    RECT rc{};
-    bool got_rect = SUCCEEDED(
-        DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &rc, sizeof(rc)));
-    if (!got_rect) {
-        if (!GetWindowRect(hwnd, &rc)) {
+    const LONG_PTR ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    // Skip click-through transparent overlays (e.g. cursor overlays, HUDs) that cannot
+    // receive input and must never black out or hijack real windows underneath.
+    if ((ex_style & WS_EX_TRANSPARENT) && (ex_style & WS_EX_LAYERED)) {
+        return TRUE;
+    }
+    if (ex_style & WS_EX_LAYERED) {
+        BYTE alpha = 255;
+        DWORD flags = 0;
+        if (GetLayeredWindowAttributes(hwnd, nullptr, &alpha, &flags) &&
+            (flags & LWA_ALPHA) && alpha == 0) {
             return TRUE;
         }
     }
 
-    if (rc.right <= rc.left || rc.bottom <= rc.top) {
-        return TRUE;
+    const bool is_min = (IsIconic(hwnd) != FALSE);
+    RECT rc{};
+    if (is_min) {
+        if (!ctx->include_minimized) {
+            return TRUE;
+        }
+        // Only include real top-level application windows when minimized.
+        if (GetWindow(hwnd, GW_OWNER) != nullptr || (ex_style & WS_EX_TOOLWINDOW) != 0) {
+            return TRUE;
+        }
+        if (GetWindowTextLengthW(hwnd) <= 0) {
+            return TRUE;
+        }
+    } else {
+        bool got_rect = SUCCEEDED(
+            DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &rc, sizeof(rc)));
+        if (!got_rect) {
+            if (!GetWindowRect(hwnd, &rc)) {
+                return TRUE;
+            }
+        }
+        if (rc.right <= rc.left || rc.bottom <= rc.top) {
+            return TRUE;
+        }
     }
 
     DWORD raw_pid = 0;
@@ -342,6 +376,7 @@ BOOL CALLBACK enum_windows_proc(HWND hwnd, LPARAM lparam) {
     w.right = static_cast<int>(rc.right);
     w.bottom = static_cast<int>(rc.bottom);
     w.z_order = static_cast<int>(windows->size());
+    w.minimized = is_min;
     windows->push_back(std::move(w));
     return TRUE;
 }
@@ -366,6 +401,7 @@ JsonValue WindowRect::to_json() const {
     obj.set("right", right);
     obj.set("bottom", bottom);
     obj.set("z_order", z_order);
+    obj.set("minimized", minimized);
     return obj;
 }
 
@@ -421,11 +457,64 @@ std::string get_current_desktop_name() {
     return wide_to_utf8(buf);
 }
 
-std::vector<WindowRect> list_visible_windows() {
+std::vector<WindowRect> list_app_windows(bool include_minimized) {
     std::vector<WindowRect> windows;
+    EnumWindowsContext ctx{&windows, include_minimized};
     SetLastError(0);
-    EnumWindows(enum_windows_proc, reinterpret_cast<LPARAM>(&windows));
+    EnumWindows(enum_windows_proc, reinterpret_cast<LPARAM>(&ctx));
     return windows;
+}
+
+std::vector<WindowRect> list_visible_windows() {
+    return list_app_windows(false);
+}
+
+bool bring_window_to_foreground(uint64_t hwnd_val) {
+    if (hwnd_val == 0) {
+        return false;
+    }
+    HWND h = reinterpret_cast<HWND>(static_cast<uintptr_t>(hwnd_val));
+    if (!IsWindow(h)) {
+        return false;
+    }
+
+    if (IsIconic(h)) {
+        ShowWindow(h, SW_RESTORE);
+    } else if (!IsWindowVisible(h)) {
+        ShowWindow(h, SW_SHOW);
+    }
+
+    BringWindowToTop(h);
+    if (SetForegroundWindow(h)) {
+        return true;
+    }
+
+    // Fallback: attach to current foreground thread briefly so Windows allows raising.
+    HWND fg = GetForegroundWindow();
+    const DWORD cur_tid = GetCurrentThreadId();
+    const DWORD fg_tid = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
+    const DWORD target_tid = GetWindowThreadProcessId(h, nullptr);
+    bool attached_fg = false;
+    bool attached_target = false;
+    if (fg_tid != 0 && fg_tid != cur_tid) {
+        attached_fg = (AttachThreadInput(cur_tid, fg_tid, TRUE) != FALSE);
+    }
+    if (target_tid != 0 && target_tid != cur_tid && target_tid != fg_tid) {
+        attached_target = (AttachThreadInput(cur_tid, target_tid, TRUE) != FALSE);
+    }
+
+    BringWindowToTop(h);
+    const BOOL ok = SetForegroundWindow(h);
+    SetFocus(h);
+
+    if (attached_target) {
+        AttachThreadInput(cur_tid, target_tid, FALSE);
+    }
+    if (attached_fg) {
+        AttachThreadInput(cur_tid, fg_tid, FALSE);
+    }
+
+    return ok != FALSE || GetForegroundWindow() == h;
 }
 
 std::vector<IntRect> compute_unoccluded_mask_rects(

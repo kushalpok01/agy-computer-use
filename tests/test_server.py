@@ -795,8 +795,8 @@ def test_per_app_approvals_first_action_prompt_denial_and_tiers(tmp_path: Path) 
         WindowRect(
             hwnd=101,
             pid=2001,
-            process_name="chrome.exe",
-            title="Browser",
+            process_name="thinkorswim.exe",
+            title="Finance App",
             left=0,
             top=0,
             right=600,
@@ -856,10 +856,10 @@ def test_per_app_approvals_first_action_prompt_denial_and_tiers(tmp_path: Path) 
         change_each_frame=True,
     )
 
-    # 1. Browser (view_only cap) blocks click with policy_blocked WITHOUT prompting
-    res_browser = asyncio.run(mcp_server.call_tool("click", {"x": 100, "y": 500}))
-    assert res_browser.is_error
-    assert _parse_text_json(res_browser)["status"] == "policy_blocked"
+    # 1. Finance app (view_only cap) blocks click with policy_blocked WITHOUT prompting
+    res_finance = asyncio.run(mcp_server.call_tool("click", {"x": 100, "y": 500}))
+    assert res_finance.is_error
+    assert _parse_text_json(res_finance)["status"] == "policy_blocked"
     assert prompts_seen == []
     assert dispatched == []
 

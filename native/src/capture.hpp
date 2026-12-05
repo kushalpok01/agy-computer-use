@@ -31,6 +31,7 @@ struct WindowRect {
     int right = 0;
     int bottom = 0;
     int z_order = 0;
+    bool minimized = false;
 
     JsonValue to_json() const;
 };
@@ -38,6 +39,8 @@ struct WindowRect {
 bool enable_per_monitor_dpi_awareness();
 std::string get_current_desktop_name();
 std::vector<WindowRect> list_visible_windows();
+std::vector<WindowRect> list_app_windows(bool include_minimized = true);
+bool bring_window_to_foreground(uint64_t hwnd);
 std::vector<IntRect> compute_unoccluded_mask_rects(
     const std::vector<WindowRect>& windows,
     const std::unordered_set<uint64_t>& excluded_hwnds);
